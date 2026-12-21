@@ -306,7 +306,7 @@ fn codegen_swiftui_emits_standalone_view_source() {
     assert!(source.contains("#if canImport(UIKit)"));
     assert!(source.contains("#if canImport(AppKit)"));
     assert!(source.contains("public enum CrepusActions"));
-    assert!(source.contains("public static var dispatch: (String) -> String"));
+    assert!(source.contains("public static var dispatch: @Sendable (String) -> String"));
     assert!(source.contains("public static func perform(_ action: String)"));
     assert!(source.contains("public static func dismissKeyboard()"));
     assert!(source.contains("UIApplication.shared.sendAction"));
