@@ -1,6 +1,6 @@
 # ZPUI completion goal
 
-Finish all **25 View IR v7 node kinds, 82 ViewStyle fields, and five event contracts**
+Finish all **25 View IR v7 node kinds, 85 ViewStyle fields, and five event contracts**
 with working behavior and acceptance evidence. `coverage.json` inventories the
 requirements and prevents a complete status while gaps remain. The checker verifies
 inventory agreement; it does not establish implementation correctness.

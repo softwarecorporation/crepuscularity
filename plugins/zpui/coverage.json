@@ -5,7 +5,7 @@
   "irVersion": 7,
   "completion": {
     "nodes": 25,
-    "styles": 82,
+    "styles": 85,
     "events": [
       "click",
       "change",
@@ -369,6 +369,18 @@
     "htmlDisplayContents": {
       "status": "validated_ignored",
       "evidence": "style_ir.zig validates boolean metadata and preserves native stack layout; decoder.zig covers true/false/null and invalid types."
+    },
+    "foregroundColorDark": {
+      "status": "unsupported",
+      "evidence": "Added with the dark colour variants; the decoder rejects the field until a dark appearance is drawn."
+    },
+    "backgroundColorDark": {
+      "status": "unsupported",
+      "evidence": "Added with the dark colour variants; the decoder rejects the field until a dark appearance is drawn."
+    },
+    "listStyle": {
+      "status": "unsupported",
+      "evidence": "Added for inset lists; the decoder rejects the field until list chrome is drawn."
     }
   },
   "events": {
@@ -399,6 +411,7 @@
     "Browser platform matrix and native OS/GPU acceptance beyond macOS",
     "Immutable final review and CI",
     "Apply audited CLI version/lock proposal in coordinated source and pass full CLI validation before publication",
-    "New ViewStyle metadata: ten unsupported fields; htmlDisplayContents is validated and intentionally ignored for native layout."
+    "New ViewStyle metadata: ten unsupported fields; htmlDisplayContents is validated and intentionally ignored for native layout.",
+    "Section headers, button content and the three newest ViewStyle fields are in the IR snapshot; the decoder rejects them until each is drawn."
   ]
 }
