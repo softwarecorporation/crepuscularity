@@ -166,7 +166,8 @@ test("View IR rejects bare events that its nodes cannot preserve", () => {
 });
 
 
-test("View IR rejects event handlers in flattened label metadata", () => {
+test("View IR rejects event handlers inside a button's content", () => {
+  // A button's children are its content, so the child itself refuses the handler.
   for (const [filename, source] of [
     ["App.crepus", 'button\n  "First"\n  span @click=lost\n    "Later"'],
     ["App.jsx", "<button>First<span onClick={lost}>Later</span></button>"],
@@ -175,7 +176,7 @@ test("View IR rejects event handlers in flattened label metadata", () => {
     ["App.astro", "<button>First<span onClick={lost}>Later</span></button>"],
     ["App.ng", '<button>First<span (click)="lost">Later</span></button>'],
   ]) {
-    expect(() => parseTemplate(source, filename)).toThrow("metadata-only children");
+    expect(() => parseTemplate(source, filename)).toThrow("View IR does not support `click` handlers on `<span>`");
   }
 });
 
@@ -336,9 +337,10 @@ test("View IR rejects browser islands and preserves standalone webview embeds", 
   ]) {
     expect(() => parseCrepus(source)).toThrow("View IR does not support embedded islands");
   }
-  expect(() => parseTemplate(
+  // A web view is content where it used to be dropped from a button's label.
+  expect(parseTemplate(
     '<button><island src="https://example.com" adapter="webview"/></button>', "App.jsx",
-  )).toThrow("View IR does not support embedded islands");
+  ).root[0]).toMatchObject({ kind: "button", children: [{ kind: "webView", src: "https://example.com" }] });
   expect(parseCrepus('embed https://example.com adapter="webview"').root[0])
     .toMatchObject({ kind: "webView", src: "https://example.com" });
 });
@@ -358,14 +360,12 @@ test("indentation text expressions survive flattened button labels", () => {
       labelParts: [{ kind: "expr", value: "caption" }] });
 });
 
-test("View IR rejects control flow that flattened labels or options cannot retain", () => {
-  for (const source of [
-    '<button>{#if true}Visible{:else}Hidden{/if}</button>',
-    '<picker>{#if true}<option value="one">One</option>{/if}</picker>',
-  ]) {
-    expect(() => parseTemplate(source, "App.svelte"))
-      .toThrow("View IR does not support control flow in metadata-only children");
-  }
+test("View IR keeps control flow in a button and rejects it among picker options", () => {
+  expect(parseTemplate('<button>{#if true}Visible{:else}Hidden{/if}</button>', "App.svelte").root[0])
+    .toMatchObject({ kind: "button", children: [{ kind: "if" }] });
+  expect(() => parseTemplate(
+    '<picker>{#if true}<option value="one">One</option>{/if}</picker>', "App.svelte",
+  )).toThrow("View IR does not support control flow in metadata-only children");
 });
 
 test("initially empty nested button labels retain their live expression", () => {
