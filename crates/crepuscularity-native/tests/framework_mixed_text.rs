@@ -251,6 +251,7 @@ fn native_text_and_button_constants_do_not_freeze_adjacent_live_paths() {
                     style: None,
                 },
                 ViewNode::Button {
+                    children: Vec::new(),
                     label: "frozen snapshot".into(),
                     label_parts,
                     on_click: None,

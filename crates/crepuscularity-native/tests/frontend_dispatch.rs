@@ -385,16 +385,32 @@ fn supported_bare_events_reach_their_view_ir_fields() {
 #[test]
 fn metadata_children_cannot_silently_discard_handlers() {
     for source in [
-        "<button>First<span onClick={lost}>Later</span></button>",
         "<toggle label=\"Explicit\"><span onClick={lost}>Unused</span></toggle>",
         "<picker><option onClick={lost}>One</option></picker>",
         "<picker><option>First<span onClick={lost}>Later</span></option></picker>",
         "<tabs><tab value=\"one\" onClick={lost}><button onClick={kept}>Content</button></tab></tabs>",
         "<tabs><div><button onClick={lost}>Ignored</button></div></tabs>",
-        "<button><if condition={false}><span onClick={lost}>Hidden</span></if></button>",
     ] {
         let error = render_template_to_ir_with_path(source,&TemplateContext::new(),Some(Path::new("App.jsx"))).unwrap_err();
         assert!(error.to_string().contains("metadata-only children"),"{source}: {error}");
+    }
+    // A button's children are its content, so the child itself refuses the handler.
+    for source in [
+        "<button>First<span onClick={lost}>Later</span></button>",
+        "<button><if condition={false}><span onClick={lost}>Hidden</span></if></button>",
+    ] {
+        let error = render_template_to_ir_with_path(
+            source,
+            &TemplateContext::new(),
+            Some(Path::new("App.jsx")),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("View IR does not support `click` handlers on `<span>`"),
+            "{source}: {error}"
+        );
     }
 }
 
@@ -413,7 +429,7 @@ fn rendered_tab_content_keeps_its_handlers() {
 }
 
 #[test]
-fn includes_cannot_hide_handlers_in_metadata_content() {
+fn includes_cannot_hide_handlers_inside_a_button() {
     let files = std::collections::HashMap::from([
         ("App.crepus".into(), "button\n  include label.crepus".into()),
         (
@@ -422,10 +438,11 @@ fn includes_cannot_hide_handlers_in_metadata_content() {
         ),
     ]);
     let error = render_from_files(&files, "App.crepus", &TemplateContext::new()).unwrap_err();
+    // The include is the button's content, so its element refuses the handler.
     assert!(
         error
             .to_string()
-            .contains("includes in metadata-only children"),
+            .contains("View IR does not support `click` handlers on `<span>`"),
         "{error}"
     );
 }

@@ -185,6 +185,8 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 spacing: og,
                 align_items: oai,
                 justify_content: ojc,
+                header: oh,
+                header_bind: ohb,
                 style: os,
                 children: och,
                 ..
@@ -195,12 +197,21 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 spacing: ng,
                 align_items: nai,
                 justify_content: njc,
+                header: nh,
+                header_bind: nhb,
                 style: ns,
                 children: nch,
                 ..
             },
         ) => {
-            if oa != na || og != ng || oai != nai || ojc != njc || olp != nlp {
+            if oa != na
+                || og != ng
+                || oai != nai
+                || ojc != njc
+                || olp != nlp
+                || oh != nh
+                || ohb != nhb
+            {
                 out.push(IrMutation::ReplaceNode {
                     path: path.to_vec(),
                     node: new.clone(),
@@ -249,6 +260,7 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 on_long_press: olp,
                 label: ol,
                 label_parts: op,
+                children: oc,
                 on_click: oo,
                 style: os,
                 ..
@@ -257,12 +269,13 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 on_long_press: nlp,
                 label: nl,
                 label_parts: np,
+                children: nc,
                 on_click: no,
                 style: ns,
                 ..
             },
         ) => {
-            if ol != nl || op != np || oo != no || olp != nlp {
+            if ol != nl || op != np || oo != no || olp != nlp || oc != nc {
                 out.push(IrMutation::ReplaceNode {
                     path: path.to_vec(),
                     node: new.clone(),
@@ -426,7 +439,8 @@ fn node_mut_in_list<'a>(nodes: &'a mut [ViewNode], path: &[usize]) -> Option<&'a
         | ViewNode::Dropzone { children, .. }
         | ViewNode::List { children, .. }
         | ViewNode::Link { children, .. }
-        | ViewNode::ListItem { children, .. } => children,
+        | ViewNode::ListItem { children, .. }
+        | ViewNode::Button { children, .. } => children,
         _ => return None,
     };
     node_mut_in_list(children.as_mut_slice(), rest)
@@ -446,7 +460,8 @@ fn children_mut<'a>(
         | ViewNode::Dropzone { children, .. }
         | ViewNode::List { children, .. }
         | ViewNode::Link { children, .. }
-        | ViewNode::ListItem { children, .. } => Ok(children),
+        | ViewNode::ListItem { children, .. }
+        | ViewNode::Button { children, .. } => Ok(children),
         other => Err(format!(
             "node at {:?} cannot contain children: {other:?}",
             parent_path
@@ -468,6 +483,7 @@ mod long_press_tests {
         let patch = [
             IrMutation::ReplaceRoot {
                 root: vec![ViewNode::Button {
+                    children: Vec::new(),
                     label: "Hold".into(),
                     label_parts: vec![],
                     on_click: None,
@@ -484,6 +500,7 @@ mod long_press_tests {
     #[test]
     fn button_long_press_changes_replace_the_node() {
         let button = |handler: Option<&str>| ViewNode::Button {
+            children: Vec::new(),
             label: "Hold".into(),
             label_parts: vec![],
             on_click: None,
