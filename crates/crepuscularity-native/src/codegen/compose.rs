@@ -25,6 +25,36 @@ pub(super) fn generate_compose(ir: &ViewIr, view_name: &str) -> String {
     } else {
         source
     };
+    let mut extra_imports = String::new();
+    for (used, import) in [
+        (
+            body.contains("crepusColor("),
+            "import androidx.compose.foundation.isSystemInDarkTheme\n",
+        ),
+        (
+            body.contains("MaterialTheme."),
+            "import androidx.compose.material3.MaterialTheme\n",
+        ),
+        (
+            body.contains("surfaceColorAtElevation("),
+            "import androidx.compose.material3.surfaceColorAtElevation\n",
+        ),
+        (
+            body.contains("TextButton("),
+            "import androidx.compose.material3.TextButton\n",
+        ),
+    ] {
+        if used {
+            extra_imports.push_str(import);
+        }
+    }
+    let source = format!("{extra_imports}{source}");
+    let source = if body.contains("crepusColor(") {
+        let helper = "\n@Composable\nprivate fun crepusColor(light: Long, dark: Long = light): Color =\n    if (isSystemInDarkTheme()) Color(dark) else Color(light)\n";
+        format!("{source}{helper}")
+    } else {
+        source
+    };
     if body.contains(".crepusLongPress(") {
         let imports = "import androidx.compose.foundation.gestures.awaitEachGesture\nimport androidx.compose.foundation.gestures.awaitFirstDown\nimport androidx.compose.foundation.gestures.awaitLongPressOrCancellation\nimport androidx.compose.ui.input.pointer.PointerEventPass\nimport androidx.compose.ui.input.pointer.pointerInput\nimport androidx.compose.ui.semantics.onLongClick\nimport androidx.compose.ui.semantics.semantics\n";
         let helper = r#"
@@ -80,6 +110,17 @@ fn compose_arrangement(axis: StackAxis, spacing: f32, justify_content: Option<&s
         format!("Arrangement.spacedBy({}, {alignment})", compose_dp(spacing))
     } else {
         format!("Arrangement.spacedBy({})", compose_dp(spacing))
+    }
+}
+
+/// Where `items-*` places a stack's children across its axis.
+fn compose_stack_alignment(axis: StackAxis, align_items: Option<&str>) -> Option<&'static str> {
+    match (axis, align_items) {
+        (StackAxis::Row, Some("center")) => Some("Alignment.CenterVertically"),
+        (StackAxis::Row, Some("end")) => Some("Alignment.Bottom"),
+        (StackAxis::Column, Some("center")) => Some("Alignment.CenterHorizontally"),
+        (StackAxis::Column, Some("end")) => Some("Alignment.End"),
+        _ => None,
     }
 }
 
@@ -156,23 +197,14 @@ fn compose_node_with_base(
             item_name,
             item_body,
             ..
-        } => {
-            let binding = KOTLIN.loop_binding(item_name, scopes);
-            let item_var = &binding.variable;
-            let index_var =
-                KOTLIN.identifier(&format!("{}__crepusIndex", item_var.trim_matches('`')));
-            let items = KOTLIN.model_items(bind, scopes);
-            let path_var = KOTLIN.binding_path_var(item_var);
-            let path = KOTLIN.binding_path(bind, scopes);
-            let mut child_scopes = scopes.to_vec();
-            child_scopes.push(binding.clone());
-            let inner = compose_children(item_body, indent + 1, &child_scopes);
-            format!("{pad}{items}.forEachIndexed {{ {index_var}, {item_var} ->\n{}val {path_var} = {path} + \".\" + {index_var}.toString()\n{inner}\n{pad}}}", indent_str(indent + 1))
-        }
+        } => compose_for_each(bind, item_name, item_body, indent, scopes, None),
         ViewNode::Stack {
             axis,
             spacing,
+            align_items,
             justify_content,
+            header,
+            header_bind,
             style,
             children,
             ..
@@ -197,6 +229,14 @@ fn compose_node_with_base(
                 "{arrangement} = {}",
                 compose_arrangement(*axis, spacing, justify_content.as_deref())
             ));
+            // `items-*` aligns the children across the stack's axis.
+            if let Some(alignment) = compose_stack_alignment(*axis, align_items.as_deref()) {
+                let parameter = match axis {
+                    StackAxis::Row => "verticalAlignment",
+                    StackAxis::Column => "horizontalAlignment",
+                };
+                args.push(format!("{parameter} = {alignment}"));
+            }
             if wrap {
                 args.push(format!(
                     "verticalArrangement = Arrangement.spacedBy({})",
@@ -204,24 +244,67 @@ fn compose_node_with_base(
                 ));
             }
             let args = args.join(", ");
-            let inner = compose_children(children, indent + 1, scopes);
+            let inner = if wrap {
+                compose_children(children, indent + 1, scopes)
+            } else {
+                compose_scoped_children(children, indent + 1, scopes, *axis)
+            };
             let out = format!("{pad}{view}({args}) {{\n{inner}\n{pad}}}");
-            compose_content_color_wrapper(out, style.as_ref(), indent)
+            let out = compose_content_color_wrapper(out, style.as_ref(), indent);
+            match KOTLIN.header_text(header.as_deref(), header_bind.as_deref(), scopes) {
+                Some(title) => {
+                    let inner = out
+                        .lines()
+                        .map(|line| format!("{}{line}", indent_str(1)))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!(
+                        "{pad}Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {{\n{}Text({title}, fontSize = 14.0.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)\n{inner}\n{pad}}}",
+                        indent_str(indent + 1)
+                    )
+                }
+                None => out,
+            }
         }
         ViewNode::Button {
             label,
             label_parts,
+            children,
             on_click,
             style,
             ..
         } => {
             let modifier = compose_button_args(style.as_ref(), base_modifier);
-            let action = compose_action(on_click.as_deref());
-            format!(
-                "{pad}Button(onClick = {{ {action} }}{modifier}) {{\n{}Text({})\n{pad}}}",
-                indent_str(indent + 1),
-                KOTLIN.label_text(label, label_parts, scopes)
-            )
+            let action = compose_action(on_click.as_deref(), scopes);
+            // A button the template gives no background is a text button, as it is on iOS.
+            let view = if style
+                .as_ref()
+                .is_some_and(|style| style.background_color.is_some())
+            {
+                "Button"
+            } else {
+                "TextButton"
+            };
+            // Content the template placed inside the button is what it shows; a button
+            // of plain text shows that text. One child spans the button, so a spacer
+            // inside it can push a tag to the right edge.
+            let content = if children.len() == 1 {
+                compose_node_with_base(
+                    &children[0],
+                    indent + 1,
+                    Some("Modifier.fillMaxWidth()".to_string()),
+                    scopes,
+                )
+            } else if children.is_empty() {
+                format!(
+                    "{}Text({})",
+                    indent_str(indent + 1),
+                    KOTLIN.label_text(label, label_parts, scopes)
+                )
+            } else {
+                compose_children(children, indent + 1, scopes)
+            };
+            format!("{pad}{view}(onClick = {{ {action} }}{modifier}) {{\n{content}\n{pad}}}")
         }
         ViewNode::Toggle {
             label,
@@ -253,7 +336,7 @@ fn compose_node_with_base(
             let on_change = bind
                 .as_deref()
                 .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref()));
+                .unwrap_or_else(|| compose_action(on_change.as_deref(), scopes));
             format!(
                 "{pad}Row{modifier} {{\n{}Text(\"{}\")\n{}Switch(checked = {checked_value}, onCheckedChange = {{ {on_change} }})\n{pad}}}",
                 indent_str(indent + 1),
@@ -306,7 +389,7 @@ fn compose_node_with_base(
             let on_value_change = bind
                 .as_deref()
                 .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref()));
+                .unwrap_or_else(|| compose_action(on_change.as_deref(), scopes));
             format!(
                 "{pad}Column{modifier} {{\n{label}{}Slider(value = {slider_value}, onValueChange = {{ {on_value_change} }}, valueRange = {min:?}f..{max:?}f{steps})\n{pad}}}",
                 indent_str(indent + 1)
@@ -408,7 +491,7 @@ fn compose_node_with_base(
             ..
         } => {
             let modifier = compose_button_args(style.as_ref(), base_modifier);
-            let action = compose_action(on_pick.as_deref());
+            let action = compose_action(on_pick.as_deref(), scopes);
             format!(
                 "{pad}Button(onClick = {{ {action} }}{modifier}) {{\n{}Text(\"{}\")\n{pad}}}",
                 indent_str(indent + 1),
@@ -471,7 +554,19 @@ fn compose_node_with_base(
             style,
             children,
         } => {
-            let modifier = compose_modifier_call_args(base_modifier.clone(), style.as_ref());
+            let inset =
+                style.as_ref().and_then(|style| style.list_style.as_deref()) == Some("inset");
+            let list_modifier = compose_modifier_chain(base_modifier.clone(), style.as_ref())
+                .unwrap_or_else(|| "Modifier".to_string());
+            let list_modifier = if inset {
+                format!("{list_modifier}.padding(horizontal = 16.dp)")
+            } else {
+                list_modifier
+            };
+            let modifier = format!(
+                "(modifier = {list_modifier}, verticalArrangement = Arrangement.spacedBy({}))",
+                if inset { "16.dp" } else { "0.dp" }
+            );
             let rows = children
                 .iter()
                 .enumerate()
@@ -487,6 +582,8 @@ fn compose_node_with_base(
                             indent_str(indent + 2),
                             indent_str(indent + 1)
                         )
+                    } else if inset {
+                        compose_inset_group(child, indent + 2, scopes)
                     } else {
                         format!(
                             "{}item {{\n{}\n{}}}",
@@ -557,7 +654,7 @@ fn compose_node_with_base(
                 if !on_value_change.is_empty() {
                     on_value_change.push_str("; ");
                 }
-                on_value_change.push_str(&compose_action(Some(action)));
+                on_value_change.push_str(&compose_action(Some(action), scopes));
             }
             let modifier = compose_modifier_param(base_modifier.clone(), style.as_ref());
             let secure_arg = if *secure {
@@ -651,9 +748,44 @@ fn compose_node_with_base(
     }
 }
 
-fn compose_action(on_click: Option<&str>) -> String {
+/// A loop over a model list. `between` is a composable drawn before every item but
+/// the first, such as the hairline between the rows of a list.
+#[allow(clippy::too_many_arguments)]
+fn compose_for_each(
+    bind: &str,
+    item_name: &str,
+    item_body: &[ViewNode],
+    indent: usize,
+    scopes: &[ScopeBinding],
+    between: Option<&str>,
+) -> String {
+    let pad = indent_str(indent);
+    let binding = KOTLIN.loop_binding(item_name, scopes);
+    let item_var = &binding.variable;
+    let index_var = KOTLIN.identifier(&format!("{}__crepusIndex", item_var.trim_matches('`')));
+    let items = KOTLIN.model_items(bind, scopes);
+    let path_var = KOTLIN.binding_path_var(item_var);
+    let path = KOTLIN.binding_path(bind, scopes);
+    let mut child_scopes = scopes.to_vec();
+    child_scopes.push(binding.clone());
+    let inner = compose_children(item_body, indent + 1, &child_scopes);
+    let separator = between
+        .map(|line| format!("{}if ({index_var} > 0) {line}\n", indent_str(indent + 1)))
+        .unwrap_or_default();
+    format!(
+        "{pad}{items}.forEachIndexed {{ {index_var}, {item_var} ->\n{}val {path_var} = {path} + \".\" + {index_var}.toString()\n{separator}{inner}\n{pad}}}",
+        indent_str(indent + 1)
+    )
+}
+
+fn compose_action(on_click: Option<&str>, scopes: &[ScopeBinding]) -> String {
     on_click
-        .map(|action| format!("CrepusActions.perform(\"{}\")", KOTLIN.escape(action)))
+        .map(|action| {
+            format!(
+                "CrepusActions.perform({})",
+                KOTLIN.handler_text(action, scopes)
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -665,7 +797,7 @@ fn compose_change(
 ) -> String {
     let bind = bind.trim();
     if bind.is_empty() {
-        return compose_action(on_change);
+        return compose_action(on_change, scopes);
     }
     let action = on_change
         .map(|action| format!("\"{}\"", KOTLIN.escape(action)))
@@ -679,12 +811,13 @@ fn compose_change(
 }
 
 fn compose_content_color_wrapper(out: String, style: Option<&ViewStyle>, indent: usize) -> String {
-    let Some(color) = style
-        .and_then(|style| style.foreground_color.as_deref())
-        .map(compose_hex_argb)
-    else {
+    let Some(color) = style.and_then(|style| style.foreground_color.as_deref()) else {
         return out;
     };
+    let color = compose_adaptive_color(
+        color,
+        style.and_then(|style| style.foreground_color_dark.as_deref()),
+    );
     let pad = indent_str(indent);
     let inner = out
         .lines()
@@ -692,7 +825,7 @@ fn compose_content_color_wrapper(out: String, style: Option<&ViewStyle>, indent:
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "{pad}CompositionLocalProvider(LocalContentColor provides Color(0x{color})) {{\n{inner}\n{pad}}}"
+        "{pad}CompositionLocalProvider(LocalContentColor provides {color}) {{\n{inner}\n{pad}}}"
     )
 }
 
@@ -729,7 +862,10 @@ fn compose_text_args_with_base(style: Option<&ViewStyle>, base: Option<String>) 
             args.push(format!("letterSpacing = {spacing:?}.sp"));
         }
         if let Some(color) = &style.foreground_color {
-            args.push(format!("color = Color(0x{})", compose_hex_argb(color)));
+            args.push(format!(
+                "color = {}",
+                compose_adaptive_color(color, style.foreground_color_dark.as_deref())
+            ));
         }
         if let Some(align) = compose_text_align(style.text_align.as_deref()) {
             args.push(format!("textAlign = {align}"));
@@ -803,15 +939,15 @@ fn compose_button_args(style: Option<&ViewStyle>, mut base: Option<String>) -> S
             let container = style
                 .background_color
                 .as_deref()
-                .map(compose_hex_argb)
-                .unwrap_or_else(|| "FF6750A4".to_string());
+                .map(|color| compose_adaptive_color(color, style.background_color_dark.as_deref()))
+                .unwrap_or_else(|| "Color(0xFF6750A4)".to_string());
             let content = style
                 .foreground_color
                 .as_deref()
-                .map(compose_hex_argb)
-                .unwrap_or_else(|| "FFFFFFFF".to_string());
+                .map(|color| compose_adaptive_color(color, style.foreground_color_dark.as_deref()))
+                .unwrap_or_else(|| "Color(0xFFFFFFFF)".to_string());
             args.push(format!(
-                "colors = ButtonDefaults.buttonColors(containerColor = Color(0x{container}), contentColor = Color(0x{content}))"
+                "colors = ButtonDefaults.buttonColors(containerColor = {container}, contentColor = {content})"
             ));
             args.push(
                 "elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp)"
@@ -925,8 +1061,8 @@ fn compose_modifier_chain(base: Option<String>, style: Option<&ViewStyle>) -> Op
                 ));
             }
             modifier.push_str(&format!(
-                ".background(Color(0x{}))",
-                compose_hex_argb(color)
+                ".background({})",
+                compose_adaptive_color(color, style.background_color_dark.as_deref())
             ));
             used = true;
         }
@@ -1089,6 +1225,142 @@ fn compose_font_weight(weight: u16) -> &'static str {
         700..=799 => "FontWeight.Bold",
         800..=899 => "FontWeight.ExtraBold",
         _ => "FontWeight.Black",
+    }
+}
+
+/// Children of a row or a column. A spacer there takes the free space along the
+/// axis, as `Spacer()` does in SwiftUI; with a size it keeps that size.
+fn compose_scoped_children(
+    children: &[ViewNode],
+    indent: usize,
+    scopes: &[ScopeBinding],
+    axis: StackAxis,
+) -> String {
+    children
+        .iter()
+        .map(|child| {
+            let ViewNode::Spacer { size, style } = child else {
+                return compose_node(child, indent, scopes);
+            };
+            let base = compose_modifier_chain(None, style.as_ref())
+                .unwrap_or_else(|| "Modifier".to_string());
+            let pad = indent_str(indent);
+            match nonnegative_opt(*size) {
+                Some(size) => {
+                    let (dimension, value) = match axis {
+                        StackAxis::Row => ("width", size),
+                        StackAxis::Column => ("height", size),
+                    };
+                    format!("{pad}Spacer(modifier = {base}.{dimension}({value:?}.dp))")
+                }
+                None => format!("{pad}Spacer(modifier = {base}.weight(1f))"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One row of an inset list on Compose, with the insets a list row keeps on iOS.
+fn compose_inset_row(node: &ViewNode) -> ViewNode {
+    ViewNode::ListItem {
+        on_long_press: None,
+        style: Some(ViewStyle {
+            width: Some(-1.0),
+            padding_horizontal: Some(16.0),
+            padding_vertical: Some(10.0),
+            ..Default::default()
+        }),
+        children: vec![node.clone()],
+    }
+}
+
+/// One group of an inset list: its rows in a rounded card, separated by hairlines,
+/// under the stack's header.
+fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
+    let pad = indent_str(indent);
+    let (title, rows, background) = match node {
+        ViewNode::Stack {
+            header,
+            header_bind,
+            style,
+            children,
+            ..
+        } => (
+            KOTLIN.header_text(header.as_deref(), header_bind.as_deref(), scopes),
+            children
+                .iter()
+                .enumerate()
+                .map(|(index, child)| {
+                    let hairline =
+                        "HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)";
+                    let row = match child {
+                        // Every item of a loop is a row of its own.
+                        ViewNode::ForEach {
+                            bind,
+                            item_name,
+                            item_body,
+                            ..
+                        } => {
+                            let body: Vec<ViewNode> =
+                                item_body.iter().map(compose_inset_row).collect();
+                            compose_for_each(
+                                bind,
+                                item_name,
+                                &body,
+                                indent + 2,
+                                scopes,
+                                Some(hairline),
+                            )
+                        }
+                        other => compose_node(&compose_inset_row(other), indent + 2, scopes),
+                    };
+                    if index == 0 {
+                        row
+                    } else {
+                        format!("{}{hairline}\n{row}", indent_str(indent + 2))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            style.as_ref().and_then(|style| {
+                style.background_color.as_deref().map(|color| {
+                    compose_adaptive_color(color, style.background_color_dark.as_deref())
+                })
+            }),
+        ),
+        other => (
+            None,
+            compose_node(&compose_inset_row(other), indent + 2, scopes),
+            None,
+        ),
+    };
+    let background = background
+        .unwrap_or_else(|| "MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)".to_string());
+    let header = title
+        .map(|title| {
+            format!(
+                "{}Text({title}, fontSize = 12.0.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)\n",
+                indent_str(indent + 1)
+            )
+        })
+        .unwrap_or_default();
+    let card_pad = indent_str(indent + 2);
+    format!(
+        "{pad}item {{\n{}Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {{\n{header}{card_pad}Column(modifier = Modifier.clip(RoundedCornerShape(12.dp)).background({background})) {{\n{rows}\n{card_pad}}}\n{}}}\n{pad}}}",
+        indent_str(indent + 1),
+        indent_str(indent + 1)
+    )
+}
+
+/// A colour that follows the system appearance when the template names a dark variant.
+fn compose_adaptive_color(light: &str, dark: Option<&str>) -> String {
+    match dark {
+        Some(dark) => format!(
+            "crepusColor(0x{}, 0x{})",
+            compose_hex_argb(light),
+            compose_hex_argb(dark)
+        ),
+        None => format!("Color(0x{})", compose_hex_argb(light)),
     }
 }
 

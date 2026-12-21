@@ -7,11 +7,19 @@ use super::shared::{
 
 pub(super) fn generate_swiftui(ir: &ViewIr, view_name: &str) -> String {
     let body = swiftui_nodes(&ir.root, 2, &[]);
+    let colour_helper = if body.contains("crepusColor(") {
+        SWIFT_COLOUR_HELPER
+    } else {
+        ""
+    };
     let webview = "import WebKit\n#if canImport(UIKit)\npublic struct CrepusWebView: UIViewRepresentable {\n    public let source: String\n\n    public func makeUIView(context: Context) -> WKWebView {\n        WKWebView()\n    }\n\n    public func updateUIView(_ webView: WKWebView, context: Context) {\n        guard webView.url?.absoluteString != source, let url = URL(string: source) else { return }\n        webView.load(URLRequest(url: url))\n    }\n}\n#elseif canImport(AppKit)\npublic struct CrepusWebView: NSViewRepresentable {\n    public let source: String\n\n    public func makeNSView(context: Context) -> WKWebView {\n        WKWebView()\n    }\n\n    public func updateNSView(_ webView: WKWebView, context: Context) {\n        guard webView.url?.absoluteString != source, let url = URL(string: source) else { return }\n        webView.load(URLRequest(url: url))\n    }\n}\n#endif\n\n";
     format!(
-        "import Foundation\nimport SwiftUI\n{webview}#if canImport(UIKit)\nimport UIKit\n#endif\n#if canImport(AppKit)\nimport AppKit\n#endif\n\n@MainActor\npublic enum CrepusActions {{\n    public static let model = CrepusStateStore.shared\n    public static var dispatch: (String) -> String = {{ _ in \"{{}}\" }}\n    public static var resultSink: (String) -> Void = {{ _ in }}\n\n    public static func applyResult(_ json: String) {{\n        model.applyResult(json)\n    }}\n\n    private static let actionQueue = DispatchQueue(label: \"dev.crepuscularity.native.actions\", qos: .userInitiated)\n\n    public static func perform(_ action: String) {{\n        let dispatch = dispatch\n        let resultSink = resultSink\n        actionQueue.async {{\n            let result = dispatch(action)\n            DispatchQueue.main.sync {{\n                resultSink(result)\n            }}\n        }}\n    }}\n\n    public static func performChange(_ action: String?, bind: String, value: Any) {{\n        let resultSink = resultSink\n        guard let valueJson = CrepusRustActions.encodeJsonValue(value) else {{\n            resultSink(#\"{{\"ok\":false,\"error\":\"json encode failure\"}}\"#)\n            return\n        }}\n        let action = action ?? \"\"\n        actionQueue.async {{\n            let result = CrepusRustActions.dispatchChangeStored(action, bind: bind, valueJson: valueJson)\n            DispatchQueue.main.sync {{\n                resultSink(result)\n            }}\n        }}\n    }}\n\n    public static func dismissKeyboard() {{\n#if canImport(UIKit)\n        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)\n#elseif canImport(AppKit)\n        NSApp.keyWindow?.makeFirstResponder(nil)\n#endif\n    }}\n}}\n\n@MainActor\npublic struct {view_name}: View {{\n    @ObservedObject private var model = CrepusActions.model\n\n    public init() {{}}\n\n    public var body: some View {{\n{body}\n        .contentShape(Rectangle())\n        .onTapGesture {{ CrepusActions.dismissKeyboard() }}\n    }}\n}}\n"
+        "import Foundation\nimport SwiftUI\n{webview}#if canImport(UIKit)\nimport UIKit\n#endif\n#if canImport(AppKit)\nimport AppKit\n#endif\n{colour_helper}\n@MainActor\npublic enum CrepusActions {{\n    public static let model = CrepusStateStore.shared\n    public static var dispatch: @Sendable (String) -> String = {{ _ in \"{{}}\" }}\n    public static var resultSink: @Sendable (String) -> Void = {{ _ in }}\n\n    public static func applyResult(_ json: String) {{\n        model.applyResult(json)\n    }}\n\n    private static let actionQueue = DispatchQueue(label: \"dev.crepuscularity.native.actions\", qos: .userInitiated)\n\n    public static func perform(_ action: String) {{\n        let dispatch = dispatch\n        let resultSink = resultSink\n        actionQueue.async {{\n            let result = dispatch(action)\n            DispatchQueue.main.sync {{\n                resultSink(result)\n            }}\n        }}\n    }}\n\n    public static func performChange(_ action: String?, bind: String, value: Any) {{\n        let resultSink = resultSink\n        guard let valueJson = CrepusRustActions.encodeJsonValue(value) else {{\n            resultSink(#\"{{\"ok\":false,\"error\":\"json encode failure\"}}\"#)\n            return\n        }}\n        let action = action ?? \"\"\n        actionQueue.async {{\n            let result = CrepusRustActions.dispatchChangeStored(action, bind: bind, valueJson: valueJson)\n            DispatchQueue.main.sync {{\n                resultSink(result)\n            }}\n        }}\n    }}\n\n    public static func dismissKeyboard() {{\n#if canImport(UIKit)\n        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)\n#elseif canImport(AppKit)\n        NSApp.keyWindow?.makeFirstResponder(nil)\n#endif\n    }}\n}}\n\n@MainActor\npublic struct {view_name}: View {{\n    @ObservedObject private var model = CrepusActions.model\n\n    public init() {{}}\n\n    public var body: some View {{\n{body}\n        .contentShape(Rectangle())\n        .onTapGesture {{ CrepusActions.dismissKeyboard() }}\n    }}\n}}\n"
     )
 }
+
+/// Appended to a file that uses a colour with a dark variant.
+const SWIFT_COLOUR_HELPER: &str = "\n/// A colour that follows the light or dark appearance of the system.\nfunc crepusColor(_ light: Color, _ dark: Color) -> Color {\n#if canImport(UIKit)\n    Color(UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })\n#elseif canImport(AppKit)\n    Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in\n        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua\n        return NSColor(isDark ? dark : light)\n    }))\n#else\n    light\n#endif\n}\n";
 
 fn swiftui_nodes(nodes: &[ViewNode], indent: usize, scopes: &[ScopeBinding]) -> String {
     if nodes.len() == 1 {
@@ -103,6 +111,8 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             spacing,
             align_items,
             justify_content,
+            header,
+            header_bind,
             style,
             children,
             ..
@@ -137,21 +147,44 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 indent,
                 swiftui_frame_alignment(*axis, justify_content.as_deref(), align_items.as_deref()),
             );
+            // A stack with a header shows the title on a line above its content.
+            if let Some(title) =
+                SWIFT.header_text(header.as_deref(), header_bind.as_deref(), scopes)
+            {
+                let inner = out
+                    .lines()
+                    .map(|line| format!("{}{line}", indent_str(1)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out = format!(
+                    "{pad}VStack(alignment: .leading, spacing: 8.0) {{\n{}Text({title})\n{}.font(.subheadline).foregroundStyle(.secondary)\n{inner}\n{pad}}}",
+                    indent_str(indent + 1),
+                    indent_str(indent + 1)
+                );
+            }
             out
         }
         ViewNode::Button {
             label,
             label_parts,
+            children,
             on_click,
             style,
             ..
         } => {
-            let action = swiftui_action(on_click.as_deref());
-            let mut out = format!(
-                "{pad}Button(action: {{ {action} }}) {{\n{}Text({})\n{pad}}}",
-                indent_str(indent + 1),
-                SWIFT.label_text(label, label_parts, scopes)
-            );
+            let action = swiftui_action(on_click.as_deref(), scopes);
+            // Content the template placed inside the button is its label view; a button
+            // of plain text shows that text.
+            let content = if children.is_empty() {
+                format!(
+                    "{}Text({})",
+                    indent_str(indent + 1),
+                    SWIFT.label_text(label, label_parts, scopes)
+                )
+            } else {
+                swiftui_children(children, indent + 1, scopes)
+            };
+            let mut out = format!("{pad}Button(action: {{ {action} }}) {{\n{content}\n{pad}}}");
             swiftui_style(&mut out, style.as_ref(), false, indent);
             out
         }
@@ -185,7 +218,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                         format!(
                             "Binding(get: {{ {} }}, set: {{ _ in {} }})",
                             bool_literal(*checked),
-                            swiftui_action(on_change.as_deref())
+                            swiftui_action(on_change.as_deref(), scopes)
                         )
                     } else {
                         format!(".constant({})", bool_literal(*checked))
@@ -221,7 +254,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                     if on_change.is_some() {
                         format!(
                             "Binding(get: {{ {value:?} }}, set: {{ _ in {} }})",
-                            swiftui_action(on_change.as_deref())
+                            swiftui_action(on_change.as_deref(), scopes)
                         )
                     } else {
                         format!(".constant({value:?})")
@@ -328,7 +361,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             style,
             ..
         } => {
-            let action = swiftui_action(on_pick.as_deref());
+            let action = swiftui_action(on_pick.as_deref(), scopes);
             let mut out = format!(
                 "{pad}Button(action: {{ {action} }}) {{\n{}Text(\"{}\")\n{pad}}}",
                 indent_str(indent + 1),
@@ -372,6 +405,8 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             };
             let inner = swiftui_node(
                 &ViewNode::Stack {
+                    header: None,
+                    header_bind: None,
                     axis: *axis,
                     spacing: Some(8.0),
                     align_items: None,
@@ -396,15 +431,31 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 .iter()
                 .enumerate()
                 .map(|(idx, child)| {
+                    let row_pad = indent_str(indent + 1);
                     if *ordered {
                         format!(
-                            "{}HStack(alignment: .top, spacing: 8.0) {{\n{}Text(\"{}.\")\n{}\n{}}}",
-                            indent_str(indent + 1),
+                            "{row_pad}HStack(alignment: .top, spacing: 8.0) {{\n{}Text(\"{}.\")\n{}\n{row_pad}}}",
                             indent_str(indent + 2),
                             idx + 1,
-                            swiftui_node(child, indent + 2, scopes),
-                            indent_str(indent + 1)
+                            swiftui_node(child, indent + 2, scopes)
                         )
+                    } else if let ViewNode::Stack {
+                        header,
+                        header_bind,
+                        style: None,
+                        children,
+                        ..
+                    } = child
+                    {
+                        // A plain stack inside a list is a group of rows, titled by its header.
+                        let inner = swiftui_children(children, indent + 2, scopes);
+                        match SWIFT.header_text(header.as_deref(), header_bind.as_deref(), scopes) {
+                            Some(title) => format!(
+                                "{row_pad}Section {{\n{inner}\n{row_pad}}} header: {{\n{}Text({title})\n{row_pad}}}",
+                                indent_str(indent + 2)
+                            ),
+                            None => format!("{row_pad}Section {{\n{inner}\n{row_pad}}}"),
+                        }
                     } else {
                         swiftui_node(child, indent + 1, scopes)
                     }
@@ -412,6 +463,9 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut out = format!("{pad}List {{\n{rows}\n{pad}}}");
+            if style.as_ref().and_then(|style| style.list_style.as_deref()) == Some("inset") {
+                out.push_str(&format!("\n{pad}.listStyle(.inset)"));
+            }
             swiftui_style(&mut out, style.as_ref(), false, indent);
             out
         }
@@ -480,7 +534,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 if !on_value_change.is_empty() {
                     on_value_change.push_str("; ");
                 }
-                on_value_change.push_str(&swiftui_action(Some(action)));
+                on_value_change.push_str(&swiftui_action(Some(action), scopes));
             }
             // Directly supplied IR must not turn secure text into an unmasked editor.
             let mut out = if *multiline && !secure {
@@ -596,15 +650,20 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
     if let Some(action) = on_long_press {
         out.push_str(&format!(
             "\n{pad}.highPriorityGesture(LongPressGesture().onEnded {{ _ in {} }})",
-            swiftui_action(Some(action))
+            swiftui_action(Some(action), scopes)
         ));
     }
     out
 }
 
-fn swiftui_action(on_click: Option<&str>) -> String {
+fn swiftui_action(on_click: Option<&str>, scopes: &[ScopeBinding]) -> String {
     on_click
-        .map(|action| format!("CrepusActions.perform(\"{}\")", SWIFT.escape(action)))
+        .map(|action| {
+            format!(
+                "CrepusActions.perform({})",
+                SWIFT.handler_text(action, scopes)
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -616,7 +675,7 @@ fn swiftui_change(
 ) -> String {
     let bind = bind.trim();
     if bind.is_empty() {
-        return swiftui_action(on_change);
+        return swiftui_action(on_change, scopes);
     }
     let action = on_change
         .map(|action| format!("\"{}\"", SWIFT.escape(action)))
@@ -694,7 +753,10 @@ fn swiftui_style_with_alignment(
         out.push_str(&format!("\n{pad}.fontDesign({design})"));
     }
     if let Some(color) = &style.foreground_color {
-        out.push_str(&format!("\n{pad}.foregroundStyle({})", swift_color(color)));
+        out.push_str(&format!(
+            "\n{pad}.foregroundStyle({})",
+            swift_adaptive_color(color, style.foreground_color_dark.as_deref())
+        ));
     }
     if is_text {
         if let Some(spacing) = finite_opt(style.letter_spacing) {
@@ -726,7 +788,10 @@ fn swiftui_style_with_alignment(
         out.push_str(&format!("\n{pad}.opacity(0)"));
     }
     if let Some(background) = &style.background_color {
-        out.push_str(&format!("\n{pad}.background({})", swift_color(background)));
+        out.push_str(&format!(
+            "\n{pad}.background({})",
+            swift_adaptive_color(background, style.background_color_dark.as_deref())
+        ));
     }
     if let Some(radius) = finite_opt(style.corner_radius) {
         out.push_str(&format!(
@@ -928,6 +993,15 @@ fn swiftui_font_weight(weight: u16) -> &'static str {
         700..=799 => ".bold",
         800..=899 => ".heavy",
         _ => ".black",
+    }
+}
+
+/// A colour that follows the appearance when the template names a dark variant.
+fn swift_adaptive_color(light: &str, dark: Option<&str>) -> String {
+    let light = swift_color(light);
+    match dark {
+        Some(dark) => format!("crepusColor({light}, {})", swift_color(dark)),
+        None => light,
     }
 }
 

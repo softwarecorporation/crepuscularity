@@ -1,0 +1,58 @@
+# The one screen of the Rover phone companions.
+#
+# Both companions generate their screen from this template: SwiftUI with
+# `crepus native codegen --platform swiftui` and Jetpack Compose with
+# `--platform compose`. Edit the template, not the generated code.
+#
+# `context` holds what the screen reads:
+#
+# - `title`, `subtitle`: the name of the screen and one line under it.
+# - `linkStatus`: one line that says where the link to Rover stands.
+# - `linkOk`: true while Rover is connected.
+# - `itemsTitle`, `items`: the actions Rover offers. Each item has an `id`,
+#   a `label` and a `tag` that names the kind of action.
+# - `log`: the messages that passed through the link, newest first. Each entry
+#   has a `caption` that names the entry, a `title` and a `detail` line, and
+#   the flags `isReply` and `isError`.
+#
+# Tapping an item sends `choose:<item id>` to the model.
+list inset
+  section
+    vstack gap-2 py-1
+      span text-2xl font-bold text-zinc-900 dark:text-zinc-50
+        "{title}"
+      span text-sm text-zinc-600 dark:text-zinc-400
+        "{subtitle}"
+      hstack gap-2 items-center
+        if {linkOk}
+          span text-xs font-medium text-emerald-600 dark:text-emerald-400
+            "● {linkStatus}"
+        else
+          span text-xs font-medium text-amber-600 dark:text-amber-400
+            "● {linkStatus}"
+  section header={itemsTitle}
+    for item in {items}
+      button @click="choose:{item.id}"
+        hstack gap-3 items-center
+          span font-medium text-zinc-900 dark:text-zinc-100
+            "{item.label}"
+          spacer
+          span text-sm text-zinc-500 dark:text-zinc-400
+            "{item.tag}"
+  section header="Sent to Rover"
+    for entry in {log}
+      vstack gap-1
+        hstack gap-2 items-center
+          if {entry.isError}
+            span text-xs font-semibold text-red-600 dark:text-red-400
+              "⚠ {entry.caption}"
+          else if {entry.isReply}
+            span text-xs font-semibold text-emerald-600 dark:text-emerald-400
+              "↩ {entry.caption}"
+          else
+            span text-xs font-semibold text-zinc-500 dark:text-zinc-400
+              "→ {entry.caption}"
+        span font-medium text-zinc-900 dark:text-zinc-100
+          "{entry.title}"
+        span text-sm text-zinc-600 dark:text-zinc-400
+          "{entry.detail}"
