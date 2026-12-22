@@ -473,10 +473,59 @@ pub(crate) fn parse_template_raw_with_path(
         template.strip_prefix('\u{feff}').unwrap_or(template)
     };
     let offset = template.len() - source.len();
-    parse_template_raw_with_path_inner(source, path).map_err(|mut error| {
+    let mut nodes = parse_template_raw_with_path_inner(source, path).map_err(|mut error| {
         error.byte_offset = error.byte_offset.map(|byte| byte.saturating_add(offset));
         error
-    })
+    })?;
+    normalize_images(&mut nodes, false)?;
+    Ok(nodes)
+}
+
+// Keep binding origins and expressions intact so every target sees the same source.
+fn normalize_images(nodes: &mut [Node], in_svg: bool) -> Result<(), RawParseError> {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                if !in_svg && matches!(el.tag.as_str(), "image" | "img") {
+                    let mut sources = el.bindings.iter_mut().filter(|binding| {
+                        binding.matches_prop("src") || binding.matches_prop("href")
+                    });
+                    if let Some(source) = sources.next() {
+                        if sources.next().is_some() {
+                            return Err(RawParseError {
+                                message: "duplicate src binding: use only one image src or href"
+                                    .into(),
+                                byte_offset: None,
+                            });
+                        }
+                        if source.matches_prop("href") {
+                            source.prop = "src".into();
+                        }
+                        if el.tag == "image" {
+                            el.tag = "img".into();
+                        }
+                    }
+                }
+                let svg = el.tag == "svg" || (in_svg && el.tag != "foreignObject");
+                normalize_images(&mut el.children, svg)?;
+            }
+            Node::If(block) => {
+                normalize_images(&mut block.then_children, in_svg)?;
+                if let Some(otherwise) = &mut block.else_children {
+                    normalize_images(otherwise, in_svg)?;
+                }
+            }
+            Node::For(block) => normalize_images(&mut block.body, in_svg)?,
+            Node::Match(block) => {
+                for arm in &mut block.arms {
+                    normalize_images(&mut arm.body, in_svg)?;
+                }
+            }
+            Node::Include(include) => normalize_images(&mut include.slot, in_svg)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn parse_template_raw_with_path_inner(

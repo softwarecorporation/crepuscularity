@@ -44,6 +44,29 @@ For developers familiar with React/TSX. Same semantics, angle-bracket style.
 
 Control-flow tags: `<if condition={...}>`, `<else>`, `<else-if condition={...}>`, `<for let="var" in={list}>`, `<match on={expr}><case pattern="...">`.
 
+## Image sources and links
+
+Use `=` for attributes. Quote a fixed URL or put an expression in braces.
+`image` and `img` accept either `href` or `src`. Supplying both or repeating
+the source is an error.
+
+```text
+image href="photo.png" alt="Portrait"
+img href={photo} alt={caption}
+a href={destination}
+  "Open photo"
+```
+
+```jsx
+<image href="photo.png" alt="Portrait" />
+<img href={photo} alt={caption} />
+<a href={destination}>Open photo</a>
+```
+
+Web output uses `<img src="…">` and the same URL checks as `src`. Native
+View IR v7 stores the current URL in `src` and a live expression in `srcBind`.
+Links and SVG `<image>` elements inside `<svg>` keep `href`.
+
 ## Pragmas
 
 File-level directives go at the very top, before any elements.

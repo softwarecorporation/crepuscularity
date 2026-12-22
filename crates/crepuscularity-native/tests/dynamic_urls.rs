@@ -3,6 +3,25 @@ use crepuscularity_native::{render_nodes_to_ir, render_template_to_ir, ViewIr, I
 use serde_json::json;
 
 #[test]
+fn image_href_keeps_v7_snapshots_and_live_bindings() {
+    let mut ctx = TemplateContext::new();
+    ctx.set("photo", "/bound.png");
+    for source in [
+        "image href=\"photo.png\" alt=\"Portrait\"\nimg href={photo}\nlink href=\"/open\"\n  \"Open\"",
+        r#"<img href="photo.png" alt="Portrait"/><image href={photo}/><a href="/open">Open</a>"#,
+    ] {
+        let ir = serde_json::to_value(render_template_to_ir(source, &ctx).unwrap()).unwrap();
+        assert_eq!(ir["version"], 7);
+        assert_eq!(ir["root"][0], json!({"kind":"image", "src":"photo.png", "alt":"Portrait"}));
+        assert_eq!(
+            ir["root"][1],
+            json!({"kind":"image", "src":"/bound.png", "srcBind":"photo"})
+        );
+        assert_eq!(ir["root"][2]["href"], "/open");
+    }
+}
+
+#[test]
 fn authored_url_expressions_are_retained_alongside_root_snapshots() {
     let mut ctx = TemplateContext::new();
     ctx.set("photo", "https://example.test/first.png");
@@ -54,6 +73,9 @@ fn static_urls_and_legacy_ir_omit_optional_expression_metadata() {
 fn duplicate_url_bindings_and_evaluation_errors_keep_existing_diagnostics() {
     for (source, property) in [
         ("image src=\"a\" src=\"b\"", "src"),
+        ("image href=\"a\" src={photo}", "src"),
+        (r#"<img src="a" href={photo}/>"#, "src"),
+        ("img href={photo} href=\"a\"", "src"),
         ("link href=\"a\" href=\"b\"", "href"),
     ] {
         let error = render_template_to_ir(source, &TemplateContext::new())
@@ -67,7 +89,7 @@ fn duplicate_url_bindings_and_evaluation_errors_keep_existing_diagnostics() {
     let expected = crepuscularity_core::eval::eval_expr("1 +", &TemplateContext::new())
         .unwrap_err()
         .to_string();
-    for source in ["image src={1 +}", "link href={1 +}"] {
+    for source in ["image src={1 +}", "image href={1 +}", "link href={1 +}"] {
         let error = render_template_to_ir(source, &TemplateContext::new()).unwrap_err();
         assert_eq!(error.to_string(), expected, "{source}");
     }
@@ -190,6 +212,12 @@ fn root_url_expression_metadata_is_preserved_across_all_frontends() {
             Some(std::path::Path::new(filename)),
         )
         .unwrap();
+        let alias = crepuscularity_core::parse_template_with_path(
+            &source.replacen("src", "href", 1),
+            Some(std::path::Path::new(filename)),
+        )
+        .unwrap();
+        assert_eq!(alias, nodes, "{filename}");
         let ir = serde_json::to_value(render_nodes_to_ir(&nodes, &ctx).unwrap()).unwrap();
         let root = if filename == "Entry.jsx" {
             &ir["root"][0]["children"]

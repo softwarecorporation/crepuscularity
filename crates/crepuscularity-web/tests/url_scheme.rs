@@ -6,6 +6,57 @@ fn render(tpl: &str) -> String {
 }
 
 #[test]
+fn image_href_uses_img_src_and_its_url_policy() {
+    let mut ctx = TemplateContext::new();
+    for source in [
+        "image href=\"photo.png\"\nimg href={photo}",
+        r#"<img href="photo.png"/><image href={photo}/>"#,
+    ] {
+        for url in [
+            "data:image/png;base64,abc",
+            "javascript:unsafe",
+            "vbscript:unsafe",
+        ] {
+            ctx.set("photo", url);
+            let html = render_template_to_html(source, &ctx).unwrap();
+            assert!(html.contains(r#"<img src="photo.png""#), "{html}");
+            assert_eq!(html.matches("<img").count(), 2, "{html}");
+            assert!(!html.contains("href="), "{html}");
+            assert_eq!(html.contains(url), url.starts_with("data:image/"), "{html}");
+            #[cfg(feature = "ssr")]
+            assert_eq!(
+                crepuscularity_web::render_template_to_html_with_ssr(source, &ctx, false).unwrap(),
+                html
+            );
+        }
+    }
+}
+
+#[test]
+fn svg_images_components_and_links_keep_href() {
+    let html = render(
+        r#"<svg><g><g><image href="tile.png"/></g></g><foreignObject><image href="photo.png" alt="Portrait"/></foreignObject></svg><Image href="custom"/><a href="/docs">Docs</a>"#,
+    );
+    assert!(html.contains(r#"<image href="tile.png""#), "{html}");
+    assert!(
+        html.contains(r#"<img src="photo.png" alt="Portrait""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<Image href="custom""#), "{html}");
+    assert!(html.contains(r#"<a href="/docs""#), "{html}");
+}
+
+#[test]
+fn conflicting_image_sources_are_rejected_before_rendering() {
+    for source in [
+        "image src={photo} href=\"b\"",
+        r#"<img href={photo} src="b"/>"#,
+    ] {
+        assert!(render_template_to_html(source, &TemplateContext::new()).is_err());
+    }
+}
+
+#[test]
 fn safe_href_is_kept() {
     let html = render("a href=\"/docs\"\n  \"Docs\"\n");
     assert!(html.contains(r#"href="/docs""#), "{html}");
