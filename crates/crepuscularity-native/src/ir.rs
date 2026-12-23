@@ -166,6 +166,13 @@ pub struct ViewStyle {
     pub foreground_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
+    /// The same colour under a dark appearance, when the template names one with a
+    /// `dark:` variant such as `dark:text-zinc-400`. Shells choose between a colour and
+    /// its dark counterpart from the system appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground_color_dark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_color_dark: Option<String>,
 
     // ── Border ───────────────────────────────────────────────────────────
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,6 +267,13 @@ pub struct ViewStyle {
     pub object_fit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_position: Option<String>,
+
+    // ── Lists ───────────────────────────────────────────────────────
+    /// The look a list asks for by name: `inset` keeps its rows in a rounded group
+    /// set in from the screen edge, as SwiftUI's `.listStyle(.inset)` does. A list
+    /// without it is drawn as plain rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_style: Option<String>,
 }
 
 pub(crate) const HTML_TEXT_TAGS: &[&str] = &[
@@ -382,6 +396,12 @@ pub enum ViewNode {
         justify_content: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         on_long_press: Option<String>,
+        /// Title of a `section header="…"`: a line of text above the children.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        header: Option<String>,
+        /// The dotted path of a `section header={expr}`, resolved by the shell.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        header_bind: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         style: Option<ViewStyle>,
         children: Vec<ViewNode>,
@@ -391,6 +411,11 @@ pub enum ViewNode {
         label: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         label_parts: Vec<LabelPart>,
+        /// Content a button holds beyond its label text, such as a row with a tag at
+        /// its right. Empty while the button's children are plain text, which `label`
+        /// and `label_parts` already carry.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<ViewNode>,
         #[serde(skip_serializing_if = "Option::is_none")]
         on_click: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]

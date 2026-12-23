@@ -37,10 +37,11 @@ private func crepusMobileEvalItemsJson(_ expr: UnsafePointer<CChar>, _ exprLengt
 @MainActor
 public enum CrepusRustActions {
     public static func install() {
+        // Both closures are `@Sendable`, so each one enters the main actor itself.
         CrepusActions.dispatch = { action in
             let host = Thread.isMainThread
-                ? dispatchHostAction(action)
-                : DispatchQueue.main.sync { dispatchHostAction(action) }
+                ? MainActor.assumeIsolated { dispatchHostAction(action) }
+                : DispatchQueue.main.sync { MainActor.assumeIsolated { dispatchHostAction(action) } }
             if let host {
                 return host
             }
@@ -56,7 +57,7 @@ public enum CrepusRustActions {
             }
         }
         CrepusActions.resultSink = { result in
-            CrepusStateStore.shared.applyResult(result)
+            MainActor.assumeIsolated { CrepusStateStore.shared.applyResult(result) }
         }
     }
 

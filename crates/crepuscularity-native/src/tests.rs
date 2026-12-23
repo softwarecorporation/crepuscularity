@@ -306,7 +306,7 @@ fn codegen_swiftui_emits_standalone_view_source() {
     assert!(source.contains("#if canImport(UIKit)"));
     assert!(source.contains("#if canImport(AppKit)"));
     assert!(source.contains("public enum CrepusActions"));
-    assert!(source.contains("public static var dispatch: (String) -> String"));
+    assert!(source.contains("public static var dispatch: @Sendable (String) -> String"));
     assert!(source.contains("public static func perform(_ action: String)"));
     assert!(source.contains("public static func dismissKeyboard()"));
     assert!(source.contains("UIApplication.shared.sendAction"));
@@ -531,7 +531,10 @@ fn empty_bound_element_renders_dynamic_text() {
 fn compose_codegen_does_not_emit_malformed_hex_as_source() {
     let mut ir = render_template_to_ir("div bg-red-500", &TemplateContext::new()).unwrap();
     if let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &mut ir.root[0]
     {
         style.background_color = Some("#zzzzzz".into());
@@ -2712,7 +2715,11 @@ fn native_style_codegen_omits_nonfinite_numeric_hints() {
                 ..Default::default()
             });
             if let crate::ViewNode::Stack {
-                children, style, ..
+                header: None,
+                header_bind: None,
+                children,
+                style,
+                ..
             } = &mut ir.root[0]
             {
                 *children[0].style_mut() = style.clone();
@@ -2936,7 +2943,10 @@ fn native_padding_classes_ignore_invalid_negative_overrides() {
     let ir =
         render_template_to_ir("div p-4 p-[-2px] pl-[1.25px]", &TemplateContext::new()).unwrap();
     let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &ir.root[0]
     else {
         panic!("expected styled stack");
@@ -3008,7 +3018,10 @@ fn native_standard_negative_margin_classes_lower_with_signed_values() {
     let ir =
         render_template_to_ir("div -m-4 -mx-2 -mt-px -mr-[-2px]", &TemplateContext::new()).unwrap();
     let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &ir.root[0]
     else {
         panic!("expected styled stack");

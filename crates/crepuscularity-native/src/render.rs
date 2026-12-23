@@ -185,6 +185,8 @@ fn render_node(node: &Node, ctx: &TemplateContext) -> Result<ViewNode, CrepusErr
 
 fn stack_column_raw(children: Vec<ViewNode>) -> ViewNode {
     ViewNode::Stack {
+        header: None,
+        header_bind: None,
         axis: StackAxis::Column,
         spacing: None,
         align_items: None,
@@ -276,7 +278,8 @@ fn render_element(el: &Element, ctx: &TemplateContext) -> Result<ViewNode, Crepu
         | ViewNode::Link { .. }
         | ViewNode::Scroll { .. }
         | ViewNode::List { .. }
-        | ViewNode::ListItem { .. } => {}
+        | ViewNode::ListItem { .. }
+        | ViewNode::Button { .. } => {}
         ViewNode::Tabs { .. } => {
             for child in &el.children {
                 if let Node::Element(inner) = child {
@@ -429,13 +432,17 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
         }
     }
 
-    let axis = if tag == "view" {
-        StackAxis::Column
-    } else {
-        stack_axis(&classes)
+    // `hstack` and `vstack` name their axis; every other element takes it from its classes.
+    let axis = match tag {
+        "view" | "vstack" => StackAxis::Column,
+        "hstack" => StackAxis::Row,
+        _ => stack_axis(&classes),
     };
+    // `scroll axis="row"` names its direction; every other element takes it from its classes.
+    let declared_axis = declared_scroll_axis(tag, el, ctx)?;
+    let axis = declared_axis.unwrap_or(axis);
     let spacing = parse_gap_spacing(&classes);
-    let scroll_axis = style::scroll_axis(&classes, axis);
+    let scroll_axis = style::scroll_axis(&classes, axis).or(declared_axis);
     let hints = style::extract_stack_hints(classes, Some(ctx));
     let children = if tag == "slot" {
         if let Some((nodes, caller_ctx)) = &ctx.slot {
@@ -453,6 +460,8 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
             on_long_press: None,
             style: hints.style.opt(),
             children: vec![ViewNode::Stack {
+                header: None,
+                header_bind: None,
                 axis,
                 spacing,
                 align_items: hints.align_items,
@@ -467,7 +476,15 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
         });
     }
 
+    // A `section` is an ordinary stack that may carry a title above its children.
+    let (header, header_bind) = if tag == "section" {
+        section_header(el, ctx)?
+    } else {
+        (None, None)
+    };
     Ok(ViewNode::Stack {
+        header,
+        header_bind,
         axis,
         spacing,
         align_items: hints.align_items,
@@ -476,6 +493,59 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
         style: hints.style.opt(),
         children,
     })
+}
+
+/// The direction that `scroll` or `scrollview` names with `axis`. Other elements and
+/// other values leave the direction to the element's overflow classes.
+fn declared_scroll_axis(
+    tag: &str,
+    el: &Element,
+    ctx: &TemplateContext,
+) -> Result<Option<StackAxis>, CrepusError> {
+    if tag != "scroll" && tag != "scrollview" {
+        return Ok(None);
+    }
+    Ok(match binding_string(el, "axis", ctx)?.as_deref() {
+        Some("row" | "horizontal") => Some(StackAxis::Row),
+        Some("column" | "vertical") => Some(StackAxis::Column),
+        _ => None,
+    })
+}
+
+/// The `header` of a `section`: the text of a literal, or the dotted path of an
+/// expression that the shell resolves.
+fn section_header(
+    el: &Element,
+    ctx: &TemplateContext,
+) -> Result<(Option<String>, Option<String>), CrepusError> {
+    let mut headers = el
+        .bindings
+        .iter()
+        .filter(|binding| binding.matches_prop("header"));
+    let Some(header) = headers.next() else {
+        return Ok((None, None));
+    };
+    if headers.next().is_some() {
+        return Err(CrepusError::render("duplicate header binding"));
+    }
+    if crepuscularity_core::eval::eval_literal(&header.value).is_some() {
+        return Ok((binding_string(el, "header", ctx)?, None));
+    }
+    Ok((None, binding_raw(el, "header")?))
+}
+
+/// The content of a button beyond its label text. A button whose children are all
+/// text keeps them as its label; any other child, such as a row holding a label and
+/// a tag, is lowered as content that the shell draws inside the button.
+fn button_children(el: &Element, ctx: &TemplateContext) -> Result<Vec<ViewNode>, CrepusError> {
+    if el
+        .children
+        .iter()
+        .all(|child| matches!(child, Node::Text(_)))
+    {
+        return Ok(Vec::new());
+    }
+    render_nodes_list(&el.children, ctx)
 }
 
 fn render_form_element(
@@ -513,6 +583,7 @@ fn render_form_element(
             .map(|e| e.handler.clone());
         let hints = style::extract_stack_hints(classes.to_vec(), Some(ctx));
         return Ok(Some(ViewNode::Button {
+            children: button_children(el, ctx)?,
             label,
             label_parts: button_label_parts(el, ctx)?,
             on_click,
@@ -981,7 +1052,10 @@ fn render_list_element(
     classes: &[String],
 ) -> Result<Option<ViewNode>, CrepusError> {
     if tag == "ul" || tag == "ol" || tag == "list" || tag == "flatlist" {
-        let hints = style::extract_stack_hints(classes.to_vec(), Some(ctx));
+        let mut hints = style::extract_stack_hints(classes.to_vec(), Some(ctx));
+        if classes.iter().any(|class| class == "inset") {
+            hints.style.list_style = Some("inset".into());
+        }
         return Ok(Some(ViewNode::List {
             ordered: tag == "ol",
             style: hints.style.opt(),

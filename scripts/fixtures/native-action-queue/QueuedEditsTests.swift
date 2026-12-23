@@ -2,6 +2,14 @@ import Foundation
 import XCTest
 @testable import NativeShell
 
+/// What the result sink saw. The sink is `@Sendable`, so its records live on the main actor.
+@MainActor
+private final class SinkRecordings {
+    var messages: [String] = []
+    var actions: [String] = []
+    var rejected = false
+}
+
 final class QueuedEditsTests: XCTestCase {
     @MainActor
     func testQueuedEditsCommitInOrderWithCapturedValues() throws {
@@ -12,15 +20,17 @@ final class QueuedEditsTests: XCTestCase {
         let final = "final 🦋"
         let expectedMessages = [first, "second", final, final, final, final, final]
         let installedSink = CrepusActions.resultSink
-        var messages: [String] = []
-        var actions: [String] = []
+        let recorded = SinkRecordings()
         CrepusActions.resultSink = { raw in
             XCTAssertTrue(Thread.isMainThread)
             installedSink(raw)
             let result = try! JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
             XCTAssertEqual(result["ok"] as? Bool, true, raw)
-            messages.append(model.text("note"))
-            actions.append(result["action"] as! String)
+            // The generated code calls every sink on the main thread.
+            MainActor.assumeIsolated {
+                recorded.messages.append(model.text("note"))
+                recorded.actions.append(result["action"] as! String)
+            }
         }
         CrepusActions.performChange(nil, bind: "note", value: first)
         CrepusActions.performChange("sync", bind: "note", value: "second")
@@ -34,25 +44,24 @@ final class QueuedEditsTests: XCTestCase {
         // All submitted edits retain the sink captured before replacement.
         CrepusActions.resultSink = { _ in XCTFail("replacement sink used by queued edit") }
         let deadline = Date().addingTimeInterval(10)
-        while messages.count < expectedMessages.count && Date() < deadline {
+        while recorded.messages.count < expectedMessages.count && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
-        XCTAssertEqual(messages, expectedMessages)
-        XCTAssertEqual(actions, ["bind", "sync", "bind", "sync", "bind", "bind", "bind"])
+        XCTAssertEqual(recorded.messages, expectedMessages)
+        XCTAssertEqual(recorded.actions, ["bind", "sync", "bind", "sync", "bind", "bind", "bind"])
         XCTAssertEqual(model.revision, initialRevision + 7)
         XCTAssertEqual(model.text("note"), final)
         XCTAssertTrue(model.bool("enabled"))
         XCTAssertEqual(model.number("ratio"), 13.5)
         XCTAssertEqual(model.text("snapshot.text"), "captured")
 
-        var rejected = false
         CrepusActions.resultSink = { raw in
             let result = try! JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
             XCTAssertEqual(result["ok"] as? Bool, false)
-            rejected = true
+            MainActor.assumeIsolated { recorded.rejected = true }
         }
         CrepusActions.performChange(nil, bind: "ratio", value: Double.nan)
-        XCTAssertTrue(rejected)
+        XCTAssertTrue(recorded.rejected)
         XCTAssertEqual(model.number("ratio"), 13.5)
         print("PASS fresh Swift host: FIFO edits/ordinary actions, captured sink/value, final text/bool/number, invalid JSON rejection")
     }

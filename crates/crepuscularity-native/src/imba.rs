@@ -279,6 +279,7 @@ impl Emitter {
                 on_click,
                 on_long_press,
                 style,
+                ..
             } => {
                 let body = label_expr(label_parts, locals, "scope.")
                     .map(|expression| self.expression(expression, locals))

@@ -228,6 +228,7 @@ fn node_expr(node: &ViewNode, locals: &[LocalBinding]) -> Result<String, String>
             on_click,
             on_long_press,
             style,
+            ..
         } => {
             let mut props = style_props(style.as_ref());
             props.push("type: \"button\"".into());

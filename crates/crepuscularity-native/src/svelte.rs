@@ -379,6 +379,7 @@ pub(crate) fn emit_node(node: &ViewNode, indent: usize, locals: &[LocalBinding])
             on_click,
             on_long_press,
             style,
+            ..
         } => format!(
             "{pad}<button type=\"button\"{}{}{}>{}</button>",
             class_attr(style.as_ref()),
@@ -813,6 +814,7 @@ mod tests {
     #[test]
     fn button_click_wired_to_handlers() {
         let node = ViewNode::Button {
+            children: Vec::new(),
             label_parts: Vec::new(),
             label: "Go".to_string(),
             on_click: Some("go".to_string()),
@@ -842,6 +844,8 @@ mod tests {
     #[test]
     fn emits_stack_with_long_press() {
         let node = ViewNode::Stack {
+            header: None,
+            header_bind: None,
             axis: crate::ir::StackAxis::Column,
             spacing: None,
             align_items: None,

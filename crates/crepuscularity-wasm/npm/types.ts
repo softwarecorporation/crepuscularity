@@ -72,6 +72,8 @@ export interface ViewStyle {
 
   foregroundColor?: string;
   backgroundColor?: string;
+  foregroundColorDark?: string;
+  backgroundColorDark?: string;
 
   cornerRadius?: number;
   borderWidth?: number;
@@ -117,6 +119,7 @@ export interface ViewStyle {
 
   objectFit?: string;
   objectPosition?: string;
+  listStyle?: string;
 }
 
 interface Styled {
@@ -144,6 +147,8 @@ export type ViewNode =
       alignItems?: string;
       justifyContent?: string;
       onLongPress?: string;
+      header?: string;
+      headerBind?: string;
       children: ViewNode[];
     } & Styled)
   | ({
@@ -152,6 +157,7 @@ export type ViewNode =
       labelParts?: LabelPart[];
       onClick?: string;
       onLongPress?: string;
+      children?: ViewNode[];
     } & Styled)
   | ({
       kind: "toggle";
