@@ -942,6 +942,115 @@ fn keyed_custom_rows_keep_flex_and_grid_layout_without_id_methods(cx: &mut gpui:
     assert_eq!(grid[0].size.width, px(80.));
 }
 
+// This builder accepts only its own ID type and becomes a GPUI element at `value`.
+struct RowField(&'static str);
+
+impl RowField {
+    fn new() -> Self {
+        Self("field")
+    }
+
+    fn id(self, name: &'static str) -> Self {
+        Self(name)
+    }
+
+    fn on_input(self, _: impl Fn(&(), &mut Window, &mut gpui::App) + 'static) -> Self {
+        self
+    }
+
+    fn value(self, item: usize) -> gpui::Stateful<gpui::Div> {
+        gpui::div().size(gpui::px(10.)).id((self.0, item))
+    }
+}
+
+#[gpui::test]
+fn keyed_custom_rows_share_one_tab_stop_and_the_styled_hitbox(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+
+    #[derive(Default)]
+    struct Fields {
+        clicks: usize,
+        activations: usize,
+    }
+    impl Fields {
+        fn click(&mut self, _: &gpui::ClickEvent, _: &mut Window, _: &mut Context<Self>) {
+            self.clicks += 1;
+        }
+        fn activate(&mut self, _: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+            self.activations += 1;
+        }
+    }
+    impl gpui::Render for Fields {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            view! {r#"div flex flex-col
+  for item in [1usize, 2].into_iter()
+    RowField key={item} w-[40px] h-[40px] focus:w-[100px] focus:bg-red-500 bind:value={item} bind:disabled={item == 2} @click=click @keydown|enter=activate
+"#}
+        }
+    }
+
+    let (fields, cx) = cx.add_window_view(|_, _| Fields::default());
+    let focus = cx.update(|window, app| {
+        window.focus_next(app);
+        window.draw(app).clear(app);
+        window.focused(app).unwrap()
+    });
+    cx.simulate_keystrokes("x enter");
+    assert_eq!(cx.update(|_, app| fields.read(app).activations), 1);
+
+    // The first point exists only in the focused row, the second is on its 10px child.
+    for (count, x) in [(1, 90.), (2, 5.)] {
+        cx.simulate_click(point(px(x), px(5.)), Default::default());
+        assert_eq!(cx.update(|_, app| fields.read(app).clicks), count);
+        assert_eq!(cx.update(|window, app| window.focused(app).unwrap()), focus);
+    }
+    cx.update(|window, app| window.focus_next(app));
+    assert_eq!(cx.update(|window, app| window.focused(app).unwrap()), focus);
+    cx.simulate_click(point(px(5.), px(45.)), Default::default());
+    assert_eq!(cx.update(|_, app| fields.read(app).clicks), 2);
+}
+
+#[test]
+fn keyed_custom_rows_disable_only_the_wrapper_and_keep_component_bindings() {
+    // Inspect the styled rows before GPUI erases their types in a parent div.
+    struct Rows;
+    impl Rows {
+        fn new() -> Self {
+            Self
+        }
+        fn children<T>(self, rows: impl IntoIterator<Item = T>) -> Vec<T> {
+            rows.into_iter().collect()
+        }
+    }
+
+    let mut checks = 0;
+    let mut callbacks = Vec::new();
+    let mut fields = Vec::new();
+    let mut rows = view! {r#"Rows
+  for item in [1usize, 2].into_iter()
+    RowField key={item} bg-red-500 opacity-100 cursor-pointer bind:disabled={{ checks += 1; item == 2 }} bind:id={"custom"} bind:value={item}
+      @input={{ callbacks.push(("input", item)); |_, _, _| {} }}
+      @change={{ callbacks.push(("change", item)); |_, _, _| {} }}
+      bind:native={|mut el| { fields.push((gpui::Element::id(&el).unwrap(), el.style().opacity)); el }}
+"#};
+    assert_eq!(checks, 2);
+    assert_eq!(callbacks, [("input", 1), ("change", 1)]);
+    assert_eq!(
+        fields,
+        [1usize, 2].map(|item| (gpui::ElementId::from(("custom", item)), None))
+    );
+    let enabled = rows[0].style();
+    assert_eq!(enabled.opacity, Some(1.0));
+    assert_eq!(enabled.mouse_cursor, Some(gpui::CursorStyle::PointingHand));
+    let disabled = rows[1].style();
+    assert!(disabled.background.is_some());
+    assert_eq!(disabled.opacity, Some(0.5));
+    assert_eq!(
+        disabled.mouse_cursor,
+        Some(gpui::CursorStyle::OperationNotAllowed)
+    );
+}
+
 #[test]
 fn declaration_only_branches_compile_and_conditions_run_once() {
     let mut checks = 0;

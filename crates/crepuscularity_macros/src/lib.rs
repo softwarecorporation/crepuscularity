@@ -67,8 +67,10 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// ```
 /// A single loop root can use `key={item.id}` to keep generated identities stable
 /// across reorders. Leading `$: let` declarations are in scope for the key.
-/// Keys must display uniquely within the loop. On keyed custom components, classes
-/// style the row wrapper; bindings and children still target the component.
+/// Keys must display uniquely within the loop. On keyed custom components, the row
+/// wrapper owns classes, disabled styling, focus, and pointer and keyboard events.
+/// Explicit IDs, `bind:value`, `bind:checked`, `@input`, `@change`, children, and
+/// `bind:native` still target the component.
 ///
 /// ## Conditional classes
 /// `class:hidden={condition}` — applies one utility class when condition is true
@@ -1482,7 +1484,12 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
             let #state_style = if #enabled { #state_style #style } else { #state_style };
         });
     }
+    let has_key_handlers = element
+        .event_handlers
+        .iter()
+        .any(|handler| matches!(handler.event.as_str(), "keydown" | "keyup"));
     let has_focus_style = state_styles.contains_key("focus");
+    let focus_from_style = has_focus_style && !has_key_handlers;
     let focus_enabled = syn::Ident::new("__crepus_focus_enabled", Span::mixed_site());
     let has_active_style = state_styles.contains_key("active");
     let base_shadow = syn::Ident::new("__crepus_base_shadow", Span::mixed_site());
@@ -1491,7 +1498,7 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         let method = syn::Ident::new(state, Span::call_site());
         let conditions = state_shadow_conditions.remove(state).unwrap_or_default();
         let composes = syn::Ident::new("__composes_shadows", Span::mixed_site());
-        let focus_update = (state == "focus").then(|| {
+        let focus_update = (focus_from_style && state == "focus").then(|| {
             quote! {
                 #focus_enabled.set(#state_style != ::gpui::StyleRefinement::default());
             }
@@ -1509,8 +1516,8 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
     let state_call = (!state_calls.is_empty()).then(|| {
         let builder = syn::Ident::new("__el", Span::mixed_site());
         let focus_setup =
-            has_focus_style.then(|| quote! { let #focus_enabled = ::std::cell::Cell::new(false); });
-        let focus_finish = has_focus_style.then(|| {
+            focus_from_style.then(|| quote! { let #focus_enabled = ::std::cell::Cell::new(false); });
+        let focus_finish = focus_from_style.then(|| {
             quote! {
                 .when(#enabled && #focus_enabled.get(), |#builder| #builder.focusable().tab_index(0))
             }
@@ -1534,11 +1541,17 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         .map(generate_conditional_class)
         .collect::<Result<_, _>>()?;
 
-    let handler_calls: Vec<TokenStream2> = element
-        .event_handlers
-        .iter()
-        .map(generate_event_handler)
-        .collect::<Result<_, _>>()?;
+    let wrapped_row = keyed_row && custom;
+    let mut handler_calls = Vec::new();
+    let mut component_handlers = Vec::new();
+    for handler in &element.event_handlers {
+        let call = generate_event_handler(handler)?;
+        if wrapped_row && matches!(handler.event.as_str(), "input" | "change") {
+            component_handlers.push(call);
+        } else {
+            handler_calls.push(call);
+        }
+    }
 
     let image_child = matches!(element.tag.as_str(), "img" | "image" | "svg")
         .then(|| generate_image_child(element))
@@ -1581,17 +1594,19 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
             )
         });
 
-    let has_key_handlers = element
-        .event_handlers
-        .iter()
-        .any(|handler| matches!(handler.event.as_str(), "keydown" | "keyup"));
     let keyboard_focus_call =
         has_key_handlers.then(|| quote! { .when(#enabled, |el| el.focusable().tab_index(0)) });
-    let handler_calls = if disabled_binding.is_some() && !handler_calls.is_empty() {
-        let builder = syn::Ident::new("__el", Span::mixed_site());
-        quote! { .when(#enabled, |#builder| #builder #(#handler_calls)*) }
-    } else {
-        quote! { #(#handler_calls)* }
+    let with_handlers = |target: TokenStream2, calls: &[TokenStream2]| {
+        if disabled_binding.is_some() && !calls.is_empty() {
+            // A component may not implement FluentBuilder until after its bindings.
+            let builder = syn::Ident::new("__el", Span::mixed_site());
+            quote! {{
+                let #builder = #target;
+                if #enabled { #builder #(#calls)* } else { #builder }
+            }}
+        } else {
+            quote! { #target #(#calls)* }
+        }
     };
     let disabled_style = disabled_binding.map(|_| {
         quote! {
@@ -1600,20 +1615,21 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
     });
 
     // Interaction handlers, active styles, and scrolling require a stateful element.
-    let wrapped_row = keyed_row && custom;
-    let stateful_style = has_active_style || has_focus_style || has_scroll_style;
+    let needs_id = keyed_row
+        || has_active_style
+        || has_focus_style
+        || has_scroll_style
+        || has_key_handlers
+        || image_child.is_some()
+        || element
+            .event_handlers
+            .iter()
+            .any(|h| matches!(h.event.as_str(), "click" | "hover"));
     let id_call = if let Some(id) = &element.id {
         quote! { .id(#id) }
     } else if let Some(binding) = element.bindings.iter().find(|binding| binding.prop == "id") {
         generate_binding(binding)?
-    } else if element
-        .event_handlers
-        .iter()
-        .any(|h| matches!(h.event.as_str(), "click" | "hover"))
-        || has_key_handlers
-        || image_child.is_some()
-        || (!wrapped_row && (keyed_row || stateful_style))
-    {
+    } else if !wrapped_row && needs_id {
         generated_id_call()
     } else {
         quote! {}
@@ -1672,27 +1688,28 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
             }
         });
 
-    let element = quote! { #tag_expr #id_call #keyboard_focus_call };
+    let element = quote! { #tag_expr #id_call };
     let styles = quote! {
+        #keyboard_focus_call
         #(#class_methods)*
         #(#conditional_class_calls)*
         #state_call
     };
     let content = quote! {
-        #handler_calls
-        #(#binding_calls)*
-        #disabled_style
         #image_child
         #(#child_calls)*
         #(#native_calls)*
     };
     let builder = if wrapped_row {
         // A custom builder need not implement InteractiveElement or accept GPUI IDs.
-        // The wrapper is the parent's flex/grid item, so it owns the row's classes.
+        // Keep the generated tab stop and hitbox on the styled flex/grid item.
         let row_id = generated_id_call();
-        quote! { ::gpui::div() #row_id #styles .child(#element #content) }
+        let row = with_handlers(quote! { ::gpui::div() #row_id #styles }, &handler_calls);
+        let component = with_handlers(element, &component_handlers);
+        quote! { #row #disabled_style .child(#component #(#binding_calls)* #content) }
     } else {
-        quote! { #element #styles #content }
+        let element = with_handlers(quote! { #element #styles }, &handler_calls);
+        quote! { #element #(#binding_calls)* #disabled_style #content }
     };
     Ok(quote! {{
         #style_reset_helper
