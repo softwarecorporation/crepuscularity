@@ -70,7 +70,6 @@ pub(crate) fn apply_bindings(
             "id" | "key" => d, // Consumed by identity scoping before construction.
             "interval" if el.tag == "slot-rotate" => d,
             "src" if matches!(el.tag.as_str(), "img" | "image" | "svg") => d,
-            "path" if matches!(el.tag.as_str(), "img" | "image") => d,
             "disabled" => if presence_boolean(expr, ctx)? { d.cursor_not_allowed().opacity(0.5) } else { d },
             "focusable" => if boolean(expr, ctx)? && !disabled(el, ctx)? { d.focusable() } else { d },
             "role" => d.role(role(text(expr, ctx)?.as_ref())?),

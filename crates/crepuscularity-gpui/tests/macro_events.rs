@@ -1,6 +1,86 @@
 use crepuscularity_gpui::view;
 use gpui::{prelude::*, Context, KeyDownEvent, SharedString, Window};
 
+#[gpui::test]
+fn compiled_and_runtime_images_use_embedded_assets_and_measure_the_child(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{px, size, AvailableSpace, Resource};
+
+    struct Assets(Vec<Resource>);
+    impl gpui::ImageCache for Assets {
+        fn load(
+            &mut self,
+            resource: &Resource,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> Option<Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+            self.0.push(resource.clone());
+            // Observe the request without reading files or starting a loader.
+            Some(Err(gpui::ImageCacheError::Asset(
+                "not bundled in test".into(),
+            )))
+        }
+    }
+
+    let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+    cx.add_empty_window()
+        .draw(Default::default(), space, |window, app| {
+            let assets = app.new(|_| Assets(Vec::new()));
+            let runtime =
+                |source| render_nodes(&parse_template(source).unwrap(), &TemplateContext::new());
+            let rem = window.rem_size();
+            let cases = [
+                (
+                    view!(r#"img src="logos/view.png" alt="Logo" w-[22px] h-[16px]"#)
+                        .into_any_element(),
+                    size(px(22.), px(16.)),
+                ),
+                (
+                    runtime(
+                        r#"image #photo href="logos/runtime.png" alt="Logo" w-[26px] h-[18px]"#,
+                    ),
+                    size(px(26.), px(18.)),
+                ),
+                (
+                    view!(r#"svg src="icons/view.svg" alt="Logo" w-[32px] max-w-[24px]"#)
+                        .into_any_element(),
+                    size(px(24.), rem),
+                ),
+                (
+                    runtime(
+                        r#"svg #icon src="icons/runtime.svg" alt="Logo" h-[10px] min-h-[20px]"#,
+                    ),
+                    size(rem, px(20.)),
+                ),
+            ];
+            window.with_image_cache(Some(assets.clone().into()), |window| {
+                for (mut element, expected) in cases {
+                    let wrapper = element.downcast_mut::<gpui::Stateful<gpui::Div>>().unwrap();
+                    let mut node = gpui::accesskit::Node::new(wrapper.a11y_role().unwrap());
+                    wrapper.write_a11y_info(&mut node);
+                    assert_eq!(node.role(), gpui::accesskit::Role::Image);
+                    assert_eq!(node.label(), Some("Logo"));
+                    assert!(
+                        wrapper.style().size.width.is_none()
+                            && wrapper.style().size.height.is_none()
+                    );
+                    assert_eq!(element.layout_as_root(space, window, app), expected);
+                }
+            });
+            assert_eq!(
+                assets.read(app).0,
+                [
+                    Resource::Embedded("logos/view.png".into()),
+                    Resource::Embedded("logos/runtime.png".into())
+                ]
+            );
+            gpui::div()
+        });
+}
+
 #[test]
 fn generated_lengths_reject_negative_sizes_and_preserve_signed_offsets() {
     let mut actual = view! {r#"div w-[20px] w-[-2px] h-[30px] h-[-25%] p-2 p-[-1rem] p-auto gap-2 gap-[-3px] gap-auto text-[14px] text-[-1px] text-[50%] m-[-4px] top-[-3px]"#};

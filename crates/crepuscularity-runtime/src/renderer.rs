@@ -543,6 +543,31 @@ fn render_element(
         }
     }
 
+    if matches!(el.tag.as_str(), "img" | "image" | "svg") {
+        let src = match crepuscularity_core::eval::embedded_image_src(&el.bindings) {
+            Ok(src) => src,
+            Err(error) => return render_error(error),
+        };
+        if el.tag == "svg" {
+            // CE uses the SVG's own color for its mask and has no intrinsic SVG size.
+            let color = d.style().text.color.unwrap_or_else(gpui::black);
+            let mut image = gpui::svg().path(src).text_color(color).id("image");
+            transfer_image_size(&mut d, &mut image);
+            if image.style().size.width.is_none() {
+                image = image.w(gpui::rems(1.0));
+            }
+            if image.style().size.height.is_none() {
+                image = image.h(gpui::rems(1.0));
+            }
+            d = d.child(image);
+        } else {
+            let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src.into()));
+            let mut image = gpui::img(source).id("image");
+            transfer_image_size(&mut d, &mut image);
+            d = d.child(image);
+        }
+    }
+
     // Render children
     d = d.children(render_siblings_with_ctx(
         &el.children,
@@ -553,6 +578,13 @@ fn render_element(
     ));
 
     finish_element_bound(d, el, ctx, path, &bindings)
+}
+
+// The wrapper owns events and semantics; the image measures its own content.
+fn transfer_image_size(wrapper: &mut gpui::Div, image: &mut impl Styled) {
+    image.style().size = std::mem::take(&mut wrapper.style().size);
+    image.style().min_size = std::mem::take(&mut wrapper.style().min_size);
+    image.style().max_size = std::mem::take(&mut wrapper.style().max_size);
 }
 
 fn element_id(el: &Element, ctx: &TemplateContext) -> Option<SharedString> {
@@ -599,6 +631,8 @@ fn finish_element_bound(
         let mut d = d.id(id.clone()).active(|_| active);
         if el.tag == "button" {
             d = d.role(gpui::accesskit::Role::Button);
+        } else if matches!(el.tag.as_str(), "img" | "image" | "svg") {
+            d = d.role(gpui::accesskit::Role::Image);
         }
         d = match crate::runtime_element::apply_bindings(d, el, ctx) {
             Ok(d) => d,
@@ -1135,6 +1169,29 @@ fn render_named_component(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn runtime_images_report_non_embedded_sources_without_evaluating_them() {
+        let mut ctx = TemplateContext::new();
+        ctx.set("icon", "icons/save.svg");
+        let mut expected = div().text_color(rgb(0xff4444));
+        for source in [
+            "img",
+            "svg src={icon}",
+            r#"image src="https://example.com/logo.png""#,
+            r#"img path="logo.png""#,
+            r#"img src="../logo.png""#,
+        ] {
+            let nodes = crepuscularity_core::parse_template(source).unwrap();
+            let mut rendered = render_nodes(&nodes, &ctx);
+            let diagnostic = rendered.downcast_mut::<gpui::Div>().unwrap();
+            assert_eq!(
+                diagnostic.style().text.color,
+                expected.style().text.color,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn runtime_events_are_reported_instead_of_silently_discarded() {

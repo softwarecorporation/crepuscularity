@@ -1,3 +1,4 @@
+use crepuscularity_core::ast::Binding;
 use crepuscularity_core::tailwind::{
     parse_arbitrary_length_token, parse_length_token, parse_opacity_percentage, resolve_css_color,
     LengthToken,
@@ -87,6 +88,10 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Built-in input tags render containers rather than editable controls.
 /// `bind:disabled={condition}` — suppresses generated handlers and automatic Tab navigation, with disabled styling.
 /// `bind:native={|el| el.occlude()}` — transforms the completed GPUI builder, after its children.
+///
+/// ## Images
+/// `img`, `image`, and `svg` take a literal `src` naming an embedded GPUI asset.
+/// Use `alt` for the accessible label. SVG dimensions default to one rem each.
 ///
 /// ## State prefixes
 /// `hover:`, `focus:`, `active:`
@@ -1031,13 +1036,6 @@ struct EventHandler {
 }
 
 #[derive(Debug, Clone)]
-struct Binding {
-    origin: crepuscularity_core::ast::BindingOrigin,
-    prop: String,
-    value: String,
-}
-
-#[derive(Debug, Clone)]
 enum TextPart {
     Literal(String),
     Expr(String),
@@ -1103,15 +1101,7 @@ fn core_node_to_macro(node: &crepuscularity_core::ast::Node) -> Result<Node, Str
                     handler: eh.handler.clone(),
                 })
                 .collect(),
-            bindings: el
-                .bindings
-                .iter()
-                .map(|b| Binding {
-                    origin: b.origin,
-                    prop: b.prop.clone(),
-                    value: b.value.clone(),
-                })
-                .collect(),
+            bindings: el.bindings.clone(),
             children: el
                 .children
                 .iter()
@@ -1548,12 +1538,21 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         .map(generate_event_handler)
         .collect::<Result<_, _>>()?;
 
+    let image_child = matches!(element.tag.as_str(), "img" | "image" | "svg")
+        .then(|| generate_image_child(element))
+        .transpose()?;
     let mut binding_calls = Vec::new();
     let mut native_calls = Vec::new();
     for binding in &element.bindings {
         match binding.prop.as_str() {
             "id" | "disabled" => continue,
             "key" if keyed_row => continue,
+            "src" if image_child.is_some() => continue,
+            "alt" | "aria-label" if image_child.is_some() => {
+                let label: syn::Expr = syn::parse_str(&binding.value)
+                    .map_err(|error| format!("Invalid image label: {error}"))?;
+                binding_calls.push(quote! { .aria_label(#label) });
+            }
             "native" => native_calls.push(generate_binding(binding)?),
             _ => binding_calls.push(generate_binding(binding)?),
         }
@@ -1611,6 +1610,7 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         || has_focus_style
         || has_key_handlers
         || has_scroll_style
+        || image_child.is_some()
         || (keyed_row && !custom)
     {
         generated_id_call()
@@ -1684,6 +1684,7 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         #handler_calls
         #(#binding_calls)*
         #disabled_style
+        #image_child
         #(#child_calls)*
         #(#native_calls)*
     }};
@@ -2233,6 +2234,35 @@ fn generate_binding(binding: &Binding) -> Result<TokenStream2, String> {
     }
 }
 
+fn generate_image_child(element: &Element) -> Result<TokenStream2, String> {
+    let src = crepuscularity_core::eval::embedded_image_src(&element.bindings)?;
+    let svg = element.tag == "svg";
+    let image = if svg {
+        quote! { ::gpui::svg().path(#src) }
+    } else {
+        quote! { ::gpui::img(::gpui::ImageSource::Resource(::gpui::Resource::Embedded(#src.into()))) }
+    };
+    let svg_defaults = svg.then(|| {
+        quote! {
+            // GPUI CE only paints an SVG with an explicit color on the SVG itself.
+            image = image.text_color(wrapper.style().text.color.unwrap_or_else(::gpui::black));
+            if image.style().size.width.is_none() { image = image.w(::gpui::rems(1.0)); }
+            if image.style().size.height.is_none() { image = image.h(::gpui::rems(1.0)); }
+        }
+    });
+    Ok(quote! {
+        .role(::gpui::accesskit::Role::Image)
+        .map(|mut wrapper| {
+            let mut image = #image.id("image");
+            image.style().size = ::std::mem::take(&mut wrapper.style().size);
+            image.style().min_size = ::std::mem::take(&mut wrapper.style().min_size);
+            image.style().max_size = ::std::mem::take(&mut wrapper.style().max_size);
+            #svg_defaults
+            wrapper.child(image)
+        })
+    })
+}
+
 fn element_tag_to_tokens(tag: &str) -> TokenStream2 {
     match tag {
         "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside"
@@ -2241,7 +2271,7 @@ fn element_tag_to_tokens(tag: &str) -> TokenStream2 {
         | "small" => quote! { ::gpui::div() },
         "button" => quote! { ::gpui::div().cursor_pointer() },
         "input" => quote! { ::gpui::div() },
-        "img" | "image" => quote! { ::gpui::div() },
+        "img" | "image" | "svg" => quote! { ::gpui::div() },
         _ => {
             if tag
                 .chars()
@@ -3485,6 +3515,26 @@ mod form_binding_tests {
 #[cfg(test)]
 mod attribute_binding_tests {
     use super::*;
+
+    #[test]
+    fn image_sources_must_be_static_embedded_asset_names() {
+        for source in [
+            "img",
+            r#"svg src={icon}"#,
+            r#"img path="logo.png""#,
+            r#"img src="logo.png" path="other.png""#,
+            r#"image href="https://example.com/photo.png""#,
+            r#"img src="data:image/png;base64,AA""#,
+            r#"img src="/tmp/photo.png""#,
+            r#"img src="icons/../photo.png""#,
+            r#"svg src="icons\logo.svg""#,
+            r#"svg src="//example.com/logo.svg""#,
+        ] {
+            let nodes = crepuscularity_core::parse_template(source).unwrap();
+            let error = generate_node(&core_node_to_macro(&nodes[0]).unwrap()).unwrap_err();
+            assert!(error.contains("`src`"), "{source}: {error}");
+        }
+    }
 
     #[test]
     fn html_attribute_origin_survives_conversion_and_is_rejected_before_gpui_controls() {
