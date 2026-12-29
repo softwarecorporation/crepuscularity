@@ -38,6 +38,8 @@ fn initial_view_state() -> serde_json::Value {
 
 // ── Action dispatch ──────────────────────────────────────────────────────────
 
+const RESULT_METADATA: [&str; 3] = ["ok", "action", "error"];
+
 fn dispatch_and_store_str(action: &str) -> String {
     let result = {
         let state = view_state().lock().unwrap_or_else(|e| e.into_inner());
@@ -154,11 +156,10 @@ fn store_result(json: &str) {
     }
 
     // Also merge top-level keys from result (except "ok", "action", "error").
-    let skip = ["ok", "action", "error"];
     let mut state = view_state().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state_obj) = state.as_object_mut() {
         for (k, v) in std::mem::take(obj) {
-            if !skip.contains(&k.as_str()) && !state_obj.contains_key(&k) {
+            if !RESULT_METADATA.contains(&k.as_str()) && !state_obj.contains_key(&k) {
                 state_obj.insert(k, v);
             }
         }
@@ -169,16 +170,15 @@ fn store_result(json: &str) {
 
 /// Store raw JSON result directly (for JNI storeResultJson).
 fn store_result_json_raw(json: &str) -> bool {
-    let Ok(mut result) = serde_json::from_str::<serde_json::Value>(json) else {
-        return false;
-    };
-    let Some(obj) = result.as_object_mut() else {
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(json) else {
         return false;
     };
     let mut state = view_state().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state_obj) = state.as_object_mut() {
-        for (k, v) in std::mem::take(obj) {
-            state_obj.insert(k, v);
+        for (k, v) in obj {
+            if !RESULT_METADATA.contains(&k.as_str()) {
+                state_obj.insert(k, v);
+            }
         }
     }
     true
@@ -298,6 +298,15 @@ pub unsafe extern "C" fn crepus_mobile_dispatch_change_and_store_nul(
         .to_string_lossy()
         .into_owned();
     alloc_c_string(&dispatch_change_and_store(&action, &bind, &value_json))
+}
+
+/// Apply a JSON result from the Swift state store.
+/// # Safety
+/// `json` must be readable for `len` bytes or null with length zero.
+#[no_mangle]
+pub unsafe extern "C" fn crepus_mobile_store_result_json(json: *const c_char, len: usize) -> bool {
+    // SAFETY: The caller supplies a valid byte range for this call.
+    unsafe { c_slice(json, len) }.is_some_and(store_result_json_raw)
 }
 
 /// Evaluate a text expression from view state.
@@ -596,9 +605,18 @@ mod tests {
 
     #[test]
     fn dispatch_change_updates_bind() {
+        assert!(store_result_json_raw(r#"{"host_revision":1}"#));
+        let previous = br#"{"ok":false,"action":"tasks.add","error":"failed","host_revision":2}"#;
+        // SAFETY: The slice remains readable for the duration of the call.
+        assert!(unsafe {
+            crepus_mobile_store_result_json(previous.as_ptr().cast(), previous.len())
+        });
         let result = dispatch_change_and_store("settings.darkMode", "dark_mode", "false");
         let v: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert!(v["ok"].as_bool().unwrap());
+        assert_eq!(v["action"], "settings.darkMode");
+        assert!(v.get("error").is_none());
+        assert_eq!(v["host_revision"], 2);
         assert_eq!(v["dark_mode"], false);
     }
 }

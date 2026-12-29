@@ -1,6 +1,17 @@
 import Foundation
 import SwiftUI
 
+@_silgen_name("crepus_mobile_store_result_json")
+private func crepusMobileStoreResultJson(_ json: UnsafePointer<CChar>, _ length: UInt) -> Bool
+@_silgen_name("crepus_mobile_eval_text")
+private func crepusMobileEvalText(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt, _ output: UnsafeMutablePointer<CChar>, _ outputLength: UInt) -> UInt
+@_silgen_name("crepus_mobile_eval_bool")
+private func crepusMobileEvalBool(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt) -> Bool
+@_silgen_name("crepus_mobile_eval_number")
+private func crepusMobileEvalNumber(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt) -> Double
+@_silgen_name("crepus_mobile_eval_items_json")
+private func crepusMobileEvalItemsJson(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt, _ output: UnsafeMutablePointer<CChar>, _ outputLength: UInt) -> UInt
+
 /// Reactive state store backed by Rust FFI eval functions.
 /// Bumps `revision` on every `applyResult` call, triggering SwiftUI re-renders.
 @MainActor
@@ -18,7 +29,7 @@ public final class CrepusStateStore: ObservableObject {
     /// Store a JSON result in Rust and bump revision to trigger re-render.
     public func applyResult(_ json: String) {
         let stored = json.withCString { pointer in
-            crepusMobileStoreResultJson(pointer, UInt(strlen(pointer)))
+            crepusMobileStoreResultJson(pointer, UInt(json.utf8.count))
         }
         if stored {
             if Thread.isMainThread {
@@ -42,7 +53,7 @@ public final class CrepusStateStore: ObservableObject {
         _ = revision
         return expr.withCString { exprPointer in
             callOptionalArgs(scopeName, scopeJson(scope)) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                crepusMobileEvalBool(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
+                crepusMobileEvalBool(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
             }
         }
     }
@@ -52,7 +63,7 @@ public final class CrepusStateStore: ObservableObject {
         _ = revision
         return expr.withCString { exprPointer in
             callOptionalArgs(scopeName, scopeJson(scope)) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                crepusMobileEvalNumber(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
+                crepusMobileEvalNumber(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
             }
         }
     }
@@ -72,21 +83,7 @@ public final class CrepusStateStore: ObservableObject {
     // MARK: - Private helpers
 
     private func scopeJson(_ scope: Any?) -> String? {
-        guard let scope else { return nil }
-        switch scope {
-        case let text as String:
-            return "\"\(text.replacingOccurrences(of: "\"", with: "\\\""))\""
-        case let number as NSNumber:
-            return number.stringValue
-        case is NSNull:
-            return "null"
-        default:
-            guard JSONSerialization.isValidJSONObject(scope),
-                  let data = try? JSONSerialization.data(withJSONObject: scope),
-                  let json = String(data: data, encoding: .utf8)
-            else { return nil }
-            return json
-        }
+        scope.flatMap(CrepusRustActions.encodeJsonValue)
     }
 
     private func readString(
@@ -96,14 +93,20 @@ public final class CrepusStateStore: ObservableObject {
         reader: (UnsafePointer<CChar>, UInt, UnsafePointer<CChar>?, UInt, UnsafePointer<CChar>?, UInt, UnsafeMutablePointer<CChar>, UInt) -> UInt
     ) -> String {
         expr.withCString { exprPointer in
-            let capacity = 4096
-            let output = UnsafeMutablePointer<CChar>.allocate(capacity: capacity)
-            defer { output.deallocate() }
-            let written = callOptionalArgs(scopeName, scopeJson) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                reader(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength, output, UInt(capacity))
+            callOptionalArgs(scopeName, scopeJson) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
+                var capacity = 4096
+                while true {
+                    let output = UnsafeMutablePointer<CChar>.allocate(capacity: capacity)
+                    defer { output.deallocate() }
+                    let written = reader(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength, output, UInt(capacity))
+                    if written < UInt(capacity) {
+                        return String(decoding: UnsafeRawBufferPointer(start: output, count: Int(written)), as: UTF8.self)
+                    }
+                    // Read-only evaluators report the full byte count, excluding the trailing NUL.
+                    guard written < UInt(Int.max) else { return "" }
+                    capacity = Int(written) + 1
+                }
             }
-            if written >= capacity { return "" }
-            return String(cString: output)
         }
     }
 
@@ -112,17 +115,17 @@ public final class CrepusStateStore: ObservableObject {
             return scopeName.withCString { scopeNamePointer in
                 if let scopeJson {
                     return scopeJson.withCString { pointer in
-                        body(scopeNamePointer, UInt(strlen(scopeNamePointer)), pointer, UInt(strlen(pointer)))
+                        body(scopeNamePointer, UInt(scopeName.utf8.count), pointer, UInt(scopeJson.utf8.count))
                     }
                 }
-                return body(scopeNamePointer, UInt(strlen(scopeNamePointer)), nil, 0)
+                return body(scopeNamePointer, UInt(scopeName.utf8.count), nil, 0)
             }
         }
         guard let scopeJson else {
             return body(nil, 0, nil, 0)
         }
         return scopeJson.withCString { pointer in
-            body(nil, 0, pointer, UInt(strlen(pointer)))
+            body(nil, 0, pointer, UInt(scopeJson.utf8.count))
         }
     }
 }

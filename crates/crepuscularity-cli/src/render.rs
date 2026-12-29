@@ -1,7 +1,7 @@
 /// `crepus render <file.crepus>` — render a template to HTML on stdout.
 ///
 /// OPTIONS:
-///   --ctx <file>    load context variables from a TOML or JSON file
+///   `--ctx <file>`  load context variables from a TOML or JSON file
 ///   --var key=value set a single context variable (repeatable)
 ///   --component Name render a named component from a multi-component file
 use std::path::{Path, PathBuf};

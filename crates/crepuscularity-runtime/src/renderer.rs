@@ -2137,6 +2137,19 @@ mod identity_tests {
     }
 
     #[test]
+    fn explicit_input_state_is_scoped_without_changing_public_id() {
+        let nodes = crepuscularity_core::parse_template("input #shared value=\"seed\"").unwrap();
+        let ctx = TemplateContext::new();
+        let Node::Element(input) = &nodes[0] else {
+            panic!("expected input")
+        };
+        assert_eq!(element_id(input, &ctx).as_deref(), Some("shared"));
+        let first = node_identity("instance-one", 0, &nodes[0], &ctx);
+        assert_ne!(first, node_identity("instance-two", 0, &nodes[0], &ctx));
+        assert_eq!(first, node_identity("instance-one", 3, &nodes[0], &ctx));
+    }
+
+    #[test]
     fn explicit_and_bound_ids_survive_runtime_resolution() {
         let mut ctx = TemplateContext::new();
         ctx.set("name", "dynamic");
