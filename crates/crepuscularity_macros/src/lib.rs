@@ -1994,17 +1994,24 @@ fn key_conditions(handler: &EventHandler) -> Result<Vec<TokenStream2>, String> {
                 "arrowright" => "right",
                 key => key,
             };
-            let mut conditions = vec![quote! { __ev.keystroke.key == #key }];
+            let (mut control, mut platform, mut shift, mut alt) = (false, false, false, false);
             for modifier in &parts[..parts.len() - 1] {
-                conditions.push(match *modifier {
-                    "ctrl" => quote! { __ev.keystroke.modifiers.control },
-                    "cmd" => quote! { __ev.keystroke.modifiers.platform },
-                    "shift" => quote! { __ev.keystroke.modifiers.shift },
-                    "alt" | "opt" => quote! { __ev.keystroke.modifiers.alt },
+                match *modifier {
+                    "ctrl" | "control" => control = true,
+                    "cmd" | "command" | "meta" => platform = true,
+                    "shift" => shift = true,
+                    "alt" | "opt" => alt = true,
                     _ => return Err(format!("Unknown key modifier `{modifier}` in `{chord}`")),
-                });
+                }
             }
-            Ok(quote! { (#(#conditions)&&*) })
+            Ok(quote! {
+                (__ev.keystroke.key == #key
+                    && __ev.keystroke.modifiers.control == #control
+                    && __ev.keystroke.modifiers.platform == #platform
+                    && __ev.keystroke.modifiers.shift == #shift
+                    && __ev.keystroke.modifiers.alt == #alt
+                    && !__ev.keystroke.modifiers.function)
+            })
         })
         .collect()
 }

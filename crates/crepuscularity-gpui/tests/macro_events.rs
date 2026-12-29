@@ -1759,7 +1759,7 @@ fn keyboard_handlers_receive_filtered_events_without_focus_classes(cx: &mut gpui
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let hits = self.0.clone();
             let release_hits = self.0.clone();
-            view! {r#"div w-[100px] h-[40px] @keydown|ctrl+s={move |_, _, _| { hits.fetch_add(1, Ordering::SeqCst); }} @keyup|ctrl+s={move |_, _, _| { release_hits.fetch_add(10, Ordering::SeqCst); }}"#}
+            view! {r#"div w-[100px] h-[40px] @keydown|ctrl+s={move |_, _, _| { hits.fetch_add(1, Ordering::SeqCst); }} @keyup|control+s={move |_, _, _| { release_hits.fetch_add(10, Ordering::SeqCst); }}"#}
         }
     }
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1767,9 +1767,10 @@ fn keyboard_handlers_receive_filtered_events_without_focus_classes(cx: &mut gpui
     let (_, cx) = cx.add_window_view(move |_, _| KeyProbe(probe_hits));
     cx.update(|window, app| window.focus_next(app));
     assert!(cx.update(|window, app| window.focused(app).is_some()));
-    cx.simulate_keystrokes("ctrl-s ctrl-x s ctrl-s");
+    let keys = "ctrl-s ctrl-x s ctrl-shift-s ctrl-alt-s ctrl-cmd-s ctrl-fn-s ctrl-s";
+    cx.simulate_keystrokes(keys);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
-    for key in ["ctrl-x", "s", "ctrl-s", "ctrl-s"] {
+    for key in keys.split_whitespace() {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
