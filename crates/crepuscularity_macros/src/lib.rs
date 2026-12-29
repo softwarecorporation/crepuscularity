@@ -84,6 +84,7 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `bind:value` and `bind:checked` require custom component builder methods; they do not write back.
 /// Built-in input tags render containers rather than editable controls.
 /// `bind:disabled={condition}` — suppresses generated handlers and automatic Tab navigation, with disabled styling.
+/// `bind:native={|el| el.occlude()}` — transforms the completed GPUI builder, after its children.
 ///
 /// ## State prefixes
 /// `hover:`, `focus:`, `active:`
@@ -1534,12 +1535,15 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         .map(generate_event_handler)
         .collect::<Result<_, _>>()?;
 
-    let binding_calls: Vec<TokenStream2> = element
-        .bindings
-        .iter()
-        .filter(|binding| !matches!(binding.prop.as_str(), "id" | "disabled"))
-        .map(generate_binding)
-        .collect::<Result<_, _>>()?;
+    let mut binding_calls = Vec::new();
+    let mut native_calls = Vec::new();
+    for binding in &element.bindings {
+        match binding.prop.as_str() {
+            "id" | "disabled" => continue,
+            "native" => native_calls.push(generate_binding(binding)?),
+            _ => binding_calls.push(generate_binding(binding)?),
+        }
+    }
 
     let child_calls = generate_child_calls(&element.children)?;
 
@@ -1668,6 +1672,7 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         #(#binding_calls)*
         #disabled_style
         #(#child_calls)*
+        #(#native_calls)*
     }})
 }
 
@@ -2186,6 +2191,7 @@ fn generate_binding(binding: &Binding) -> Result<TokenStream2, String> {
         "id" => Ok(quote! { .id(#value) }),
         "value" => Ok(quote! { .value(#value) }),
         "checked" => Ok(quote! { .checked(#value) }),
+        "native" => Ok(quote! { .map(#value) }),
         _ => Ok(quote! {}),
     }
 }
@@ -3445,7 +3451,9 @@ mod attribute_binding_tests {
 
     #[test]
     fn html_attribute_origin_survives_conversion_and_is_rejected_before_gpui_controls() {
-        for prop in ["id", "disabled", "value", "checked", "interval", "onclick"] {
+        for prop in [
+            "id", "disabled", "value", "checked", "interval", "onclick", "native",
+        ] {
             let mut nodes = crepuscularity_core::parse_template("input").unwrap();
             let crepuscularity_core::ast::Node::Element(element) = &mut nodes[0] else {
                 panic!("expected element")

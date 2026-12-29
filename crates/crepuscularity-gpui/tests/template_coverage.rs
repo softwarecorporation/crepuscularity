@@ -83,6 +83,19 @@ div hover:bg-red-500 hover:text-white class:hover:p-4={selected}
 }
 
 #[test]
+fn native_bindings_transform_the_completed_builder_once() {
+    let mut calls = Vec::new();
+    let mut button = view!(
+        r#"
+button bind:disabled={true} bind:native={|el| { calls.push("button"); el.opacity(0.75) }}
+    div bind:native={|el| { calls.push("child"); el }}
+"#
+    );
+    assert_eq!(calls, ["child", "button"]);
+    assert_eq!(button.style().opacity, Some(0.75));
+}
+
+#[test]
 fn original_gpui_namespace_preserves_shadowed_types() {
     // These paths deliberately bypass Crepuscularity's compatibility Anchor.
     let _: Option<crepuscularity_gpui::gpui::Anchor> = None;
