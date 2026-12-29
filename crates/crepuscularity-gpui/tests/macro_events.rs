@@ -77,12 +77,36 @@ fn compiled_and_runtime_images_use_embedded_assets_and_respect_constraints(
         });
 }
 
+fn measure_children(
+    window: &mut gpui::VisualTestContext,
+    size: gpui::Size<gpui::Pixels>,
+    parent: gpui::Div,
+) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    use std::{cell::Cell, rc::Rc};
+
+    // Stateful children ask for their owning view during prepaint. A bare div
+    // passed to VisualTestContext::draw has no current view.
+    struct Layout(gpui::Div);
+    impl gpui::Render for Layout {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            std::mem::replace(&mut self.0, gpui::div())
+        }
+    }
+
+    let bounds = Rc::new(Cell::new(Vec::new()));
+    let observed = bounds.clone();
+    let parent = parent.on_children_prepainted(move |children, _, _| observed.set(children));
+    window.draw(Default::default(), size, |_, app| {
+        app.new(|_| Layout(parent)).into_element()
+    });
+    bounds.take()
+}
+
 #[gpui::test]
 fn relative_image_sizes_resolve_against_the_parent(cx: &mut gpui::TestAppContext) {
     use crepuscularity_core::{parse_template, TemplateContext};
     use crepuscularity_runtime::render_nodes;
     use gpui::{px, size};
-    use std::{cell::Cell, rc::Rc};
 
     let window = cx.add_empty_window();
     let runtime = |source| render_nodes(&parse_template(source).unwrap(), &TemplateContext::new());
@@ -92,16 +116,9 @@ fn relative_image_sizes_resolve_against_the_parent(cx: &mut gpui::TestAppContext
         view!(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#).into_any_element(),
         runtime(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#),
     ] {
-        let bounds = Rc::new(Cell::new(None));
-        let observed = bounds.clone();
-        window.draw(Default::default(), size(px(200.), px(100.)), |_, _| {
-            gpui::div()
-                .w(px(200.))
-                .h(px(100.))
-                .child(image)
-                .on_children_prepainted(move |children, _, _| observed.set(Some(children[0].size)))
-        });
-        assert_eq!(bounds.get(), Some(size(px(150.), px(100.))));
+        let parent = gpui::div().w(px(200.)).h(px(100.)).child(image);
+        let bounds = measure_children(window, size(px(200.), px(100.)), parent);
+        assert_eq!(bounds[0].size, size(px(150.), px(100.)));
     }
 }
 
@@ -890,7 +907,6 @@ fn keyed_loop_ids_follow_reorders_after_leading_declarations() {
 #[gpui::test]
 fn keyed_custom_rows_keep_flex_and_grid_layout_without_id_methods(cx: &mut gpui::TestAppContext) {
     use gpui::{point, px, size, Bounds};
-    use std::{cell::Cell, rc::Rc};
 
     struct Card;
     impl Card {
@@ -904,14 +920,7 @@ fn keyed_custom_rows_keep_flex_and_grid_layout_without_id_methods(cx: &mut gpui:
     }
 
     let window = cx.add_empty_window();
-    let mut measure = |parent: gpui::Div| {
-        let bounds = Rc::new(Cell::new(Vec::new()));
-        let observed = bounds.clone();
-        window.draw(Default::default(), size(px(120.), px(40.)), |_, _| {
-            parent.on_children_prepainted(move |children, _, _| observed.set(children))
-        });
-        bounds.take()
-    };
+    let mut measure = |parent| measure_children(window, size(px(120.), px(40.)), parent);
 
     let flex = measure(view! {r#"div flex flex-row w-[120px] h-[40px]
   for item in [5.0, 10.0].into_iter()
