@@ -2,7 +2,7 @@ use crepuscularity_gpui::view;
 use gpui::{prelude::*, Context, KeyDownEvent, SharedString, Window};
 
 #[gpui::test]
-fn compiled_and_runtime_images_use_embedded_assets_and_measure_the_child(
+fn compiled_and_runtime_images_use_embedded_assets_and_respect_constraints(
     cx: &mut gpui::TestAppContext,
 ) {
     use crepuscularity_core::{parse_template, TemplateContext};
@@ -63,10 +63,6 @@ fn compiled_and_runtime_images_use_embedded_assets_and_measure_the_child(
                     wrapper.write_a11y_info(&mut node);
                     assert_eq!(node.role(), gpui::accesskit::Role::Image);
                     assert_eq!(node.label(), Some("Logo"));
-                    assert!(
-                        wrapper.style().size.width.is_none()
-                            && wrapper.style().size.height.is_none()
-                    );
                     assert_eq!(element.layout_as_root(space, window, app), expected);
                 }
             });
@@ -79,6 +75,34 @@ fn compiled_and_runtime_images_use_embedded_assets_and_measure_the_child(
             );
             gpui::div()
         });
+}
+
+#[gpui::test]
+fn relative_image_sizes_resolve_against_the_parent(cx: &mut gpui::TestAppContext) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{px, size};
+    use std::{cell::Cell, rc::Rc};
+
+    let window = cx.add_empty_window();
+    let runtime = |source| render_nodes(&parse_template(source).unwrap(), &TemplateContext::new());
+    for image in [
+        view!(r#"svg src="icon.svg" size-full max-w-[75%]"#).into_any_element(),
+        runtime(r#"svg src="icon.svg" size-full max-w-[75%]"#),
+        view!(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#).into_any_element(),
+        runtime(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#),
+    ] {
+        let bounds = Rc::new(Cell::new(None));
+        let observed = bounds.clone();
+        window.draw(Default::default(), size(px(200.), px(100.)), |_, _| {
+            gpui::div()
+                .w(px(200.))
+                .h(px(100.))
+                .child(image)
+                .on_children_prepainted(move |children, _, _| observed.set(Some(children[0].size)))
+        });
+        assert_eq!(bounds.get(), Some(size(px(150.), px(100.))));
+    }
 }
 
 #[test]
@@ -839,6 +863,77 @@ fn child_declarations_work_in_conditionals_and_loop_bodies() {
 }
 
 #[test]
+fn keyed_loop_ids_follow_reorders_after_leading_declarations() {
+    fn ids(items: [u8; 2]) -> Vec<gpui::ElementId> {
+        let mut ids = Vec::new();
+        let mut seen = Vec::new();
+        let mut record = |item| {
+            seen.push(item);
+            item
+        };
+        let _ = view! {r#"div
+  for item in items.into_iter()
+    $: let value = record(item)
+    $: let row_key = value + 1
+    button key={row_key} focus:bg-red-500 bind:native={|el| { ids.push(gpui::Element::id(&el).unwrap()); el }}
+"#};
+        assert_eq!(seen, items);
+        ids
+    }
+
+    let mut before = ids([1, 2]);
+    assert_ne!(before[0], before[1]);
+    before.reverse();
+    assert_eq!(ids([2, 1]), before);
+}
+
+#[gpui::test]
+fn keyed_custom_rows_keep_flex_and_grid_layout_without_id_methods(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size, Bounds};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Card;
+    impl Card {
+        fn new() -> Self {
+            Self
+        }
+
+        fn value(self, side: f32) -> gpui::Div {
+            gpui::div().size(px(side))
+        }
+    }
+
+    let window = cx.add_empty_window();
+    let mut measure = |parent: gpui::Div| {
+        let bounds = Rc::new(Cell::new(Vec::new()));
+        let observed = bounds.clone();
+        window.draw(Default::default(), size(px(120.), px(40.)), |_, _| {
+            parent.on_children_prepainted(move |children, _, _| observed.set(children))
+        });
+        bounds.take()
+    };
+
+    let flex = measure(view! {r#"div flex flex-row w-[120px] h-[40px]
+  for item in [5.0, 10.0].into_iter()
+    Card flex-1 key={item} h-[20px] class:self-center={true} bind:value={item}
+"#});
+    assert_eq!(
+        flex,
+        [
+            Bounds::new(point(px(0.), px(10.)), size(px(60.), px(20.))),
+            Bounds::new(point(px(60.), px(10.)), size(px(60.), px(20.))),
+        ]
+    );
+
+    let placement = "col-span-2";
+    let grid = measure(view! {r#"div grid grid-cols-3 w-[120px] h-[40px]
+  for item in std::iter::once(5.0)
+    Card key={item} class={placement} bind:value={item}
+"#});
+    assert_eq!(grid[0].size.width, px(80.));
+}
+
+#[test]
 fn declaration_only_branches_compile_and_conditions_run_once() {
     let mut checks = 0;
     let mut seen = Vec::new();
@@ -1027,6 +1122,86 @@ fn generated_focus_styles_navigate_and_skip_disabled_conditions(cx: &mut gpui::T
 
 #[cfg(target_os = "macos")]
 static METAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a Metal device"]
+fn compiled_and_runtime_svgs_paint_inherited_and_hover_colors() {
+    let _guard = METAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{point, px, size, AppContext, InputEvent};
+    use std::borrow::Cow;
+
+    struct Icons;
+    impl gpui::AssetSource for Icons {
+        fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+            let square = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>"#;
+            Ok((path == "icon.svg").then_some(Cow::Borrowed(square.as_slice())))
+        }
+        fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+            Ok(vec!["icon.svg".into()])
+        }
+    }
+
+    struct IconsView;
+    impl gpui::Render for IconsView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let runtime = parse_template(
+                r#"svg src="icon.svg" size-full text-[#ff0000] hover:text-[#0000ff]"#,
+            )
+            .unwrap();
+            gpui::div()
+                .flex()
+                .bg(gpui::white())
+                .text_color(gpui::rgb(0x00ff00))
+                .child(gpui::div().size(px(40.)).child(view!(
+                    r#"svg src="icon.svg" size-full hover:text-[#0000ff]"#
+                )))
+                .child(
+                    gpui::div()
+                        .size(px(40.))
+                        .child(render_nodes(&runtime, &TemplateContext::new())),
+                )
+        }
+    }
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        std::sync::Arc::new(Icons),
+        gpui_platform::current_headless_renderer,
+    );
+    let window = cx
+        .open_window(size(px(100.), px(60.)), |_, app| app.new(|_| IconsView))
+        .unwrap()
+        .into();
+    let green = [0, 255, 0, 255];
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (x, expected) in [
+        (90., [green, red]),
+        (20., [blue, red]),
+        (60., [green, blue]),
+    ] {
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(
+                gpui::MouseMoveEvent {
+                    position: point(px(x), px(20.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                app,
+            );
+            window.draw(app).clear(app);
+        })
+        .unwrap();
+        let image = cx.capture_screenshot(window).unwrap();
+        let scale = image.width() / 100;
+        assert_eq!(
+            [35, 75].map(|x| image.get_pixel(x * scale, 35 * scale).0),
+            expected
+        );
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[test]

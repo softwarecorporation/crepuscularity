@@ -66,7 +66,9 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 ///     ...
 /// ```
 /// A single loop root can use `key={item.id}` to keep generated identities stable
-/// across reorders. Keys must display uniquely within the loop.
+/// across reorders. Leading `$: let` declarations are in scope for the key.
+/// Keys must display uniquely within the loop. On keyed custom components, classes
+/// style the row wrapper; bindings and children still target the component.
 ///
 /// ## Conditional classes
 /// `class:hidden={condition}` — applies one utility class when condition is true
@@ -1598,6 +1600,8 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
     });
 
     // Interaction handlers, active styles, and scrolling require a stateful element.
+    let wrapped_row = keyed_row && custom;
+    let stateful_style = has_active_style || has_focus_style || has_scroll_style;
     let id_call = if let Some(id) = &element.id {
         quote! { .id(#id) }
     } else if let Some(binding) = element.bindings.iter().find(|binding| binding.prop == "id") {
@@ -1606,12 +1610,9 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
         .event_handlers
         .iter()
         .any(|h| matches!(h.event.as_str(), "click" | "hover"))
-        || has_active_style
-        || has_focus_style
         || has_key_handlers
-        || has_scroll_style
         || image_child.is_some()
-        || (keyed_row && !custom)
+        || (!wrapped_row && (keyed_row || stateful_style))
     {
         generated_id_call()
     } else {
@@ -1671,30 +1672,34 @@ fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenS
             }
         });
 
-    let builder = quote! {{
-        #style_reset_helper
-        #disabled_setup
-        #(#class_values)*
-        #tag_expr
-        #id_call
-        #keyboard_focus_call
+    let element = quote! { #tag_expr #id_call #keyboard_focus_call };
+    let styles = quote! {
         #(#class_methods)*
         #(#conditional_class_calls)*
         #state_call
+    };
+    let content = quote! {
         #handler_calls
         #(#binding_calls)*
         #disabled_style
         #image_child
         #(#child_calls)*
         #(#native_calls)*
-    }};
-    if keyed_row && custom {
+    };
+    let builder = if wrapped_row {
         // A custom builder need not implement InteractiveElement or accept GPUI IDs.
+        // The wrapper is the parent's flex/grid item, so it owns the row's classes.
         let row_id = generated_id_call();
-        Ok(quote! { ::gpui::div() #row_id .child(#builder) })
+        quote! { ::gpui::div() #row_id #styles .child(#element #content) }
     } else {
-        Ok(builder)
-    }
+        quote! { #element #styles #content }
+    };
+    Ok(quote! {{
+        #style_reset_helper
+        #disabled_setup
+        #(#class_values)*
+        #builder
+    }})
 }
 
 fn generate_conditional_class(cc: &ConditionalClass) -> Result<TokenStream2, String> {
@@ -1836,8 +1841,18 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
         .map_err(|error| format!("Invalid for iterator `{}`: {error}", for_block.iterator))?;
 
     let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
-    if let [Node::Element(root)] = for_block.body.as_slice() {
+    let leading = for_block
+        .body
+        .iter()
+        .take_while(|node| matches!(node, Node::LetDecl(_)))
+        .count();
+    let (declarations, roots) = for_block.body.split_at(leading);
+    if let [Node::Element(root)] = roots {
         if let Some(binding) = root.bindings.iter().find(|binding| binding.prop == "key") {
+            let declarations = declarations
+                .iter()
+                .map(generate_node)
+                .collect::<Result<Vec<_>, _>>()?;
             let body = generate_element_builder(root, true)?;
             let expr: syn::Expr = syn::parse_str(&binding.value)
                 .map_err(|error| format!("Invalid loop key `{}`: {error}", binding.value))?;
@@ -1845,6 +1860,7 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
             // Prefix each key with its byte length so nested keys may contain separators.
             return Ok(quote! {
                 .children((#iterator).map(|#pattern| {
+                    #(#declarations)*
                     let #key = format!("{}", #expr);
                     let #path = format!("{}/{}:{}", #path, #key.len(), #key);
                     #body
@@ -2237,28 +2253,12 @@ fn generate_binding(binding: &Binding) -> Result<TokenStream2, String> {
 fn generate_image_child(element: &Element) -> Result<TokenStream2, String> {
     let src = crepuscularity_core::eval::embedded_image_src(&element.bindings)?;
     let svg = element.tag == "svg";
-    let image = if svg {
-        quote! { ::gpui::svg().path(#src) }
-    } else {
-        quote! { ::gpui::img(::gpui::ImageSource::Resource(::gpui::Resource::Embedded(#src.into()))) }
-    };
-    let svg_defaults = svg.then(|| {
-        quote! {
-            // GPUI CE only paints an SVG with an explicit color on the SVG itself.
-            image = image.text_color(wrapper.style().text.color.unwrap_or_else(::gpui::black));
-            if image.style().size.width.is_none() { image = image.w(::gpui::rems(1.0)); }
-            if image.style().size.height.is_none() { image = image.h(::gpui::rems(1.0)); }
-        }
-    });
     Ok(quote! {
         .role(::gpui::accesskit::Role::Image)
-        .map(|mut wrapper| {
-            let mut image = #image.id("image");
-            image.style().size = ::std::mem::take(&mut wrapper.style().size);
-            image.style().min_size = ::std::mem::take(&mut wrapper.style().min_size);
-            image.style().max_size = ::std::mem::take(&mut wrapper.style().max_size);
-            #svg_defaults
-            wrapper.child(image)
+        .map(|wrapper| {
+            ::crepuscularity_gpui::crepuscularity_runtime::renderer::with_embedded_image(
+                wrapper, #src.into(), #svg,
+            )
         })
     })
 }

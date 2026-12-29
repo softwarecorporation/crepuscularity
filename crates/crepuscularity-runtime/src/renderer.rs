@@ -548,24 +548,7 @@ fn render_element(
             Ok(src) => src,
             Err(error) => return render_error(error),
         };
-        if el.tag == "svg" {
-            // CE uses the SVG's own color for its mask and has no intrinsic SVG size.
-            let color = d.style().text.color.unwrap_or_else(gpui::black);
-            let mut image = gpui::svg().path(src).text_color(color).id("image");
-            transfer_image_size(&mut d, &mut image);
-            if image.style().size.width.is_none() {
-                image = image.w(gpui::rems(1.0));
-            }
-            if image.style().size.height.is_none() {
-                image = image.h(gpui::rems(1.0));
-            }
-            d = d.child(image);
-        } else {
-            let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src.into()));
-            let mut image = gpui::img(source).id("image");
-            transfer_image_size(&mut d, &mut image);
-            d = d.child(image);
-        }
+        d = with_embedded_image(d, src.into(), el.tag == "svg");
     }
 
     // Render children
@@ -580,11 +563,43 @@ fn render_element(
     finish_element_bound(d, el, ctx, path, &bindings)
 }
 
-// The wrapper owns events and semantics; the image measures its own content.
-fn transfer_image_size(wrapper: &mut gpui::Div, image: &mut impl Styled) {
-    image.style().size = std::mem::take(&mut wrapper.style().size);
-    image.style().min_size = std::mem::take(&mut wrapper.style().min_size);
-    image.style().max_size = std::mem::take(&mut wrapper.style().max_size);
+// The wrapper owns events, semantics and parent-relative dimensions in both renderers.
+#[doc(hidden)]
+pub fn with_embedded_image<W: Styled + ParentElement>(
+    mut wrapper: W,
+    src: SharedString,
+    svg: bool,
+) -> W {
+    let size = &mut wrapper.style().size;
+    if svg {
+        // CE has no intrinsic SVG size. Paint its mask after GPUI resolves inherited
+        // and interaction colors, rather than freezing the initial wrapper color.
+        size.width.get_or_insert(gpui::rems(1.0).into());
+        size.height.get_or_insert(gpui::rems(1.0).into());
+        let image = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let color = window.text_style().color;
+                if let Err(error) =
+                    window.paint_svg(bounds, src, None, Default::default(), color, cx)
+                {
+                    eprintln!("Failed to paint embedded SVG: {error}");
+                }
+            },
+        );
+        wrapper.child(image.size_full())
+    } else {
+        // Leave unsized axes intrinsic so GPUI can measure the raster asset.
+        let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src));
+        let mut image = gpui::img(source).id("image");
+        if matches!(size.width, Some(gpui::Length::Definite(_))) {
+            image = image.w_full();
+        }
+        if matches!(size.height, Some(gpui::Length::Definite(_))) {
+            image = image.h_full();
+        }
+        wrapper.child(image.max_w_full().max_h_full())
+    }
 }
 
 fn element_id(el: &Element, ctx: &TemplateContext) -> Option<SharedString> {
