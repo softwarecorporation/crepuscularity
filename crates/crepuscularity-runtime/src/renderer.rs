@@ -592,12 +592,16 @@ pub fn with_embedded_image<W: Styled + ParentElement>(
         // Leave unsized axes intrinsic so GPUI can measure the raster asset.
         let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src));
         let mut image = gpui::img(source).id("image");
-        if matches!(size.width, Some(gpui::Length::Definite(_))) {
-            image = image.w_full();
-        }
-        if matches!(size.height, Some(gpui::Length::Definite(_))) {
-            image = image.h_full();
-        }
+        // GPUI uses an absolute dimension to derive the other axis. A fraction
+        // already sizes the wrapper, so the child must not apply it twice.
+        let child_axis = |axis| match axis {
+            Some(gpui::Length::Definite(gpui::DefiniteLength::Fraction(_))) => {
+                Some(gpui::relative(1.).into())
+            }
+            _ => axis,
+        };
+        image.style().size.width = child_axis(size.width);
+        image.style().size.height = child_axis(size.height);
         wrapper.child(image.max_w_full().max_h_full())
     }
 }
@@ -1184,6 +1188,51 @@ fn render_named_component(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_single_raster_dimension_preserves_the_image_ratio(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size, AppContext, AvailableSpace};
+
+        struct Decoded(Arc<gpui::RenderImage>);
+        impl gpui::ImageCache for Decoded {
+            fn load(
+                &mut self,
+                _: &gpui::Resource,
+                _: &mut gpui::Window,
+                _: &mut gpui::App,
+            ) -> Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+                Some(Ok(self.0.clone()))
+            }
+        }
+
+        let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        cx.add_empty_window()
+            .draw(Default::default(), space, |window, app| {
+                let mut bytes = b"P5\n200 100\n255\n".to_vec();
+                bytes.resize(bytes.len() + 200 * 100, 0);
+                let image = gpui::Image::from_bytes(gpui::ImageFormat::Pnm, bytes)
+                    .to_image_data(app.svg_renderer())
+                    .unwrap();
+                let assets = app.new(|_| Decoded(image));
+                window.with_image_cache(Some(assets.into()), |window| {
+                    for (classes, expected) in [
+                        ("", size(px(200.), px(100.))),
+                        ("w-[100px]", size(px(100.), px(50.))),
+                        ("h-[30px]", size(px(60.), px(30.))),
+                    ] {
+                        let source = format!(r#"img src="photo.pgm" {classes}"#);
+                        let nodes = crepuscularity_core::parse_template(&source).unwrap();
+                        let mut element = render_nodes(&nodes, &TemplateContext::new());
+                        assert_eq!(
+                            element.layout_as_root(space, window, app),
+                            expected,
+                            "{source}"
+                        );
+                    }
+                });
+                div()
+            });
+    }
 
     #[test]
     fn runtime_images_report_non_embedded_sources_without_evaluating_them() {
