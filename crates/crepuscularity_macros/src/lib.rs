@@ -64,6 +64,8 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// for item in {iterator}
 ///     ...
 /// ```
+/// A single loop root can use `key={item.id}` to keep generated identities stable
+/// across reorders. Keys must display uniquely within the loop.
 ///
 /// ## Conditional classes
 /// `class:hidden={condition}` — applies one utility class when condition is true
@@ -1325,6 +1327,16 @@ fn generate_child_call(node: &Node) -> Result<TokenStream2, String> {
 }
 
 fn generate_element(element: &Element) -> Result<TokenStream2, String> {
+    generate_element_builder(element, false)
+}
+
+fn generated_id_call() -> TokenStream2 {
+    let generated_id = ELEM_ID_COUNTER.fetch_add(1, Ordering::Relaxed) as usize;
+    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
+    quote! { .id(::gpui::SharedString::from(format!("crepus-node-{}{}", #generated_id, #path))) }
+}
+
+fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenStream2, String> {
     for class in element.classes.iter().map(String::as_str).chain(
         element
             .conditional_classes
@@ -1343,7 +1355,8 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             binding.prop
         ));
     }
-    if !element.tag.chars().next().is_some_and(char::is_uppercase) {
+    let custom = element.tag.chars().next().is_some_and(char::is_uppercase);
+    if !custom {
         for binding in &element.bindings {
             if matches!(binding.prop.as_str(), "value" | "checked") {
                 return Err(format!(
@@ -1540,6 +1553,7 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
     for binding in &element.bindings {
         match binding.prop.as_str() {
             "id" | "disabled" => continue,
+            "key" if keyed_row => continue,
             "native" => native_calls.push(generate_binding(binding)?),
             _ => binding_calls.push(generate_binding(binding)?),
         }
@@ -1597,10 +1611,9 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         || has_focus_style
         || has_key_handlers
         || has_scroll_style
+        || (keyed_row && !custom)
     {
-        let generated_id = ELEM_ID_COUNTER.fetch_add(1, Ordering::Relaxed) as usize;
-        let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
-        quote! { .id(::gpui::SharedString::from(format!("crepus-node-{}{}", #generated_id, #path))) }
+        generated_id_call()
     } else {
         quote! {}
     };
@@ -1658,7 +1671,7 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             }
         });
 
-    Ok(quote! {{
+    let builder = quote! {{
         #style_reset_helper
         #disabled_setup
         #(#class_values)*
@@ -1673,7 +1686,14 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         #disabled_style
         #(#child_calls)*
         #(#native_calls)*
-    }})
+    }};
+    if keyed_row && custom {
+        // A custom builder need not implement InteractiveElement or accept GPUI IDs.
+        let row_id = generated_id_call();
+        Ok(quote! { ::gpui::div() #row_id .child(#builder) })
+    } else {
+        Ok(builder)
+    }
 }
 
 fn generate_conditional_class(cc: &ConditionalClass) -> Result<TokenStream2, String> {
@@ -1814,6 +1834,24 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
     let iterator: syn::Expr = syn::parse_str(&for_block.iterator)
         .map_err(|error| format!("Invalid for iterator `{}`: {error}", for_block.iterator))?;
 
+    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
+    if let [Node::Element(root)] = for_block.body.as_slice() {
+        if let Some(binding) = root.bindings.iter().find(|binding| binding.prop == "key") {
+            let body = generate_element_builder(root, true)?;
+            let expr: syn::Expr = syn::parse_str(&binding.value)
+                .map_err(|error| format!("Invalid loop key `{}`: {error}", binding.value))?;
+            let key = syn::Ident::new("__crepus_loop_key", Span::mixed_site());
+            // Prefix each key with its byte length so nested keys may contain separators.
+            return Ok(quote! {
+                .children((#iterator).map(|#pattern| {
+                    let #key = format!("{}", #expr);
+                    let #path = format!("{}/{}:{}", #path, #key.len(), #key);
+                    #body
+                }))
+            });
+        }
+    }
+
     let body_expr = match for_block.body.len() {
         0 => quote! { ::gpui::div() },
         1 if !matches!(for_block.body[0], Node::LetDecl(_)) => generate_node(&for_block.body[0])?,
@@ -1823,9 +1861,8 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
         }
     };
 
-    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
     let index = syn::Ident::new("__crepus_loop_index", Span::mixed_site());
-    // shortcut: positional IDs follow iteration order; use explicit IDs when items reorder.
+    // Unkeyed rows retain positional identity.
     Ok(quote! {
         .children((#iterator).enumerate().map(|(#index, #pattern)| {
             let #path = format!("{}:{}", #path, #index);

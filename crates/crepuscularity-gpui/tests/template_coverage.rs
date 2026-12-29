@@ -41,17 +41,49 @@ div
 }
 
 #[test]
+fn keyed_loop_ids_follow_the_row_and_its_descendants_across_reorders() {
+    fn ids(items: [(&str, &str); 2]) -> Vec<gpui::ElementId> {
+        let mut ids = Vec::new();
+        let mut evaluations = 0;
+        let _ = view!(
+            r#"
+div
+    for item in {items.iter()}
+        div key={{ evaluations += 1; item.0 }} bind:native={|el| { ids.push(gpui::Element::id(&el).unwrap()); el }}
+            for child in {std::iter::once(item.1)}
+                button key={child} bind:native={|el| { ids.push(gpui::Element::id(&el).unwrap()); el }}
+"#
+        );
+        assert_eq!(evaluations, 2);
+        ids
+    }
+    let first = ("a:b", "c");
+    let second = ("a", "b:c");
+    let before = ids([first, second]);
+    let after = ids([second, first]);
+    assert_eq!(before.len(), 4);
+    assert_ne!(before[0], before[2]);
+    assert_ne!(before[1], before[3]);
+    assert_eq!(&before[..2], &after[2..]);
+    assert_eq!(&before[2..], &after[..2]);
+    let repeated_child = ids([("first", "save"), ("second", "save")]);
+    assert_ne!(repeated_child[0], repeated_child[2]);
+}
+
+#[test]
 fn native_tuple_ids_remain_typed_inside_loops() {
     let items = [1usize, 2];
+    let mut ids = Vec::new();
     let _ = view!(
         r#"
 div
     for item in {items.iter()}
-        button bind:id={("row", *item)}
+        button bind:id={("row", *item)} bind:native={|el| { ids.push(gpui::Element::id(&el).unwrap()); el }}
             "Save"
 "#
     )
     .into_any_element();
+    assert_eq!(ids, items.map(|item| gpui::ElementId::from(("row", item))));
 }
 
 #[gpui::test]
