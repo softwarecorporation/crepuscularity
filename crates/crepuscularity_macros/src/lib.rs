@@ -1864,9 +1864,18 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
         .take_while(|node| matches!(node, Node::LetDecl(_)))
         .count();
     let (declarations, roots) = for_block.body.split_at(leading);
+    let end = roots
+        .iter()
+        .rposition(|node| !matches!(node, Node::LetDecl(_)))
+        .map_or(0, |index| index + 1);
+    let (roots, trailing) = roots.split_at(end);
     if let [Node::Element(root)] = roots {
         if let Some(binding) = root.bindings.iter().find(|binding| binding.prop == "key") {
             let declarations = declarations
+                .iter()
+                .map(generate_node)
+                .collect::<Result<Vec<_>, _>>()?;
+            let trailing = trailing
                 .iter()
                 .map(generate_node)
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1874,13 +1883,16 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
             let expr: syn::Expr = syn::parse_str(&binding.value)
                 .map_err(|error| format!("Invalid loop key `{}`: {error}", binding.value))?;
             let key = syn::Ident::new("__crepus_loop_key", Span::mixed_site());
+            let row = syn::Ident::new("__crepus_row", Span::mixed_site());
             // Prefix each key with its byte length so nested keys may contain separators.
             return Ok(quote! {
                 .children((#iterator).map(|#pattern| {
                     #(#declarations)*
                     let #key = format!("{}", #expr);
                     let #path = format!("{}/{}:{}", #path, #key.len(), #key);
-                    #body
+                    let #row = #body;
+                    #(#trailing)*
+                    #row
                 }))
             });
         }

@@ -590,8 +590,10 @@ pub fn with_embedded_image<W: Styled + ParentElement>(
         wrapper.child(image.size_full())
     } else {
         // Leave unsized axes intrinsic so GPUI can measure the raster asset.
-        let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src));
-        let mut image = gpui::img(source).id("image");
+        let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src.clone()));
+        let mut image = gpui::img(source)
+            .id("image")
+            .debug_selector(|| format!("crepus-raster:{src}"));
         // GPUI uses an absolute dimension to derive the other axis. A fraction
         // already sizes the wrapper, so the child must not apply it twice.
         let child_axis = |axis| match axis {
@@ -602,7 +604,9 @@ pub fn with_embedded_image<W: Styled + ParentElement>(
         };
         image.style().size.width = child_axis(size.width);
         image.style().size.height = child_axis(size.height);
-        wrapper.child(image.max_w_full().max_h_full())
+        // Use those dimensions for intrinsic measurement only. Once the wrapper
+        // resolves, its content box can grow or shrink under hover or bind:native.
+        wrapper.child(image.min_w_full().min_h_full().max_w_full().max_h_full())
     }
 }
 

@@ -122,6 +122,63 @@ fn relative_image_sizes_resolve_against_the_parent(cx: &mut gpui::TestAppContext
     }
 }
 
+#[gpui::test]
+fn raster_children_follow_hover_and_native_resizing(cx: &mut gpui::TestAppContext) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{point, px, size};
+    use std::sync::Arc;
+
+    struct Decoded(Arc<gpui::RenderImage>);
+    impl gpui::ImageCache for Decoded {
+        fn load(
+            &mut self,
+            _: &gpui::Resource,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+            Some(Ok(self.0.clone()))
+        }
+    }
+
+    struct Photos(gpui::Entity<Decoded>);
+    impl gpui::Render for Photos {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let runtime = parse_template(
+                r#"img src="hover.pgm" w-[100px] h-[50px] hover:w-[200px] hover:h-[100px]"#,
+            )
+            .unwrap();
+            gpui::div()
+                .image_cache(self.0.clone())
+                .child(render_nodes(&runtime, &TemplateContext::new()))
+                .child(view!(
+                    r#"img src="native.pgm" w-[80px] h-[40px] bind:native={|el| el.w(px(160.)).h(px(80.))}"#
+                ))
+        }
+    }
+
+    let (_, cx) = cx.add_window_view(|_, app| {
+        let mut pixels = b"P5\n40 20\n255\n".to_vec();
+        pixels.resize(pixels.len() + 40 * 20, 0);
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Pnm, pixels)
+            .to_image_data(app.svg_renderer())
+            .unwrap();
+        Photos(app.new(|_| Decoded(image)))
+    });
+    for (x, width) in [(250., 100.), (10., 200.), (250., 100.)] {
+        cx.simulate_mouse_move(point(px(x), px(10.)), None, Default::default());
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:hover.pgm").unwrap().size,
+            size(px(width), px(width / 2.))
+        );
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:native.pgm").unwrap().size,
+            size(px(160.), px(80.))
+        );
+    }
+}
+
 #[test]
 fn generated_lengths_reject_negative_sizes_and_preserve_signed_offsets() {
     let mut actual = view! {r#"div w-[20px] w-[-2px] h-[30px] h-[-25%] p-2 p-[-1rem] p-auto gap-2 gap-[-3px] gap-auto text-[14px] text-[-1px] text-[50%] m-[-4px] top-[-3px]"#};
@@ -880,7 +937,7 @@ fn child_declarations_work_in_conditionals_and_loop_bodies() {
 }
 
 #[test]
-fn keyed_loop_ids_follow_reorders_after_leading_declarations() {
+fn keyed_loop_ids_follow_reorders_with_declarations_around_the_row() {
     fn ids(items: [u8; 2]) -> Vec<gpui::ElementId> {
         let mut ids = Vec::new();
         let mut seen = Vec::new();
@@ -892,9 +949,11 @@ fn keyed_loop_ids_follow_reorders_after_leading_declarations() {
   for item in items.into_iter()
     $: let value = record(item)
     $: let row_key = value + 1
-    button key={row_key} focus:bg-red-500 bind:native={|el| { ids.push(gpui::Element::id(&el).unwrap()); el }}
+    button key={row_key} focus:bg-red-500 bind:native={|el| { record(value + 10); ids.push(gpui::Element::id(&el).unwrap()); el }}
+    $: let _after = record(value + 20)
 "#};
-        assert_eq!(seen, items);
+        let [a, b] = items;
+        assert_eq!(seen, [a, a + 10, a + 20, b, b + 10, b + 20]);
         ids
     }
 
