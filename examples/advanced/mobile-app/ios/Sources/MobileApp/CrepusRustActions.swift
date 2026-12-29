@@ -8,16 +8,6 @@ private func crepusMobileDispatchAndStoreNul(_ action: UnsafePointer<CChar>) -> 
 private func crepusMobileDispatchChangeAndStoreNul(_ action: UnsafePointer<CChar>, _ bind: UnsafePointer<CChar>, _ value: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("crepus_mobile_free_string")
 private func crepusMobileFreeString(_ pointer: UnsafeMutablePointer<CChar>?)
-@_silgen_name("crepus_mobile_store_result_json")
-private func crepusMobileStoreResultJson(_ json: UnsafePointer<CChar>, _ length: UInt) -> Bool
-@_silgen_name("crepus_mobile_eval_text")
-private func crepusMobileEvalText(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt, _ output: UnsafeMutablePointer<CChar>, _ outputLength: UInt) -> UInt
-@_silgen_name("crepus_mobile_eval_bool")
-private func crepusMobileEvalBool(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt) -> Bool
-@_silgen_name("crepus_mobile_eval_number")
-private func crepusMobileEvalNumber(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt) -> Double
-@_silgen_name("crepus_mobile_eval_items_json")
-private func crepusMobileEvalItemsJson(_ expr: UnsafePointer<CChar>, _ exprLength: UInt, _ scopeName: UnsafePointer<CChar>?, _ scopeNameLength: UInt, _ scope: UnsafePointer<CChar>?, _ scopeLength: UInt, _ output: UnsafeMutablePointer<CChar>, _ outputLength: UInt) -> UInt
 
 // ── Action bridge ─────────────────────────────────────────────────────────────
 
@@ -66,23 +56,10 @@ public enum CrepusRustActions {
         }
     }
 
-    private static func encodeJsonValue(_ value: Any) -> String? {
-        switch value {
-        case let text as String:
-            guard let data = try? JSONSerialization.data(withJSONObject: [text]),
-                  let json = String(data: data, encoding: .utf8)
-            else { return nil }
-            return String(json.dropFirst().dropLast())
-        case let number as NSNumber:
-            return number.stringValue
-        case is NSNull:
-            return "null"
-        default:
-            guard JSONSerialization.isValidJSONObject(value),
-                  let data = try? JSONSerialization.data(withJSONObject: value),
-                  let json = String(data: data, encoding: .utf8)
-            else { return nil }
-            return json
-        }
+    nonisolated static func encodeJsonValue(_ value: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject([value]),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 }

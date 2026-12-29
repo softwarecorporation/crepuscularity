@@ -4,6 +4,29 @@ import XCTest
 
 final class QueuedEditsTests: XCTestCase {
     @MainActor
+    func testScopedJSONPreservesScalarTypesAndEscaping() {
+        let model = CrepusStateStore.shared
+        XCTAssertEqual(model.text("item", scopeName: "item", scope: true), "true")
+        XCTAssertEqual(model.text("item", scopeName: "item", scope: false), "false")
+        XCTAssertEqual(model.text("item", scopeName: "item", scope: 1), "1")
+        let text = "quoted \"text\" \\ newline\n雪\0end"
+        XCTAssertEqual(model.text("item", scopeName: "item", scope: text), text)
+    }
+
+    @MainActor
+    func testEvaluatorsReturnAllBytesAtAndBeyondTheBufferBoundary() {
+        let model = CrepusStateStore.shared
+        for size in [4095, 4096, 4097] {
+            let text = String(repeating: "a", count: size)
+            XCTAssertEqual(model.text("item", scopeName: "item", scope: text), text)
+        }
+        let longText = String(repeating: "a", count: 4094) + "🦋\0end"
+        XCTAssertEqual(model.text("item", scopeName: "item", scope: longText), longText)
+        let rows = [longText, "last row"]
+        XCTAssertEqual(model.items("rows", scopeName: "rows", scope: rows) as? [String], rows)
+    }
+
+    @MainActor
     func testQueuedEditsCommitInOrderWithCapturedValues() throws {
         CrepusRustActions.install()
         let model = CrepusStateStore.shared
@@ -42,6 +65,7 @@ final class QueuedEditsTests: XCTestCase {
         XCTAssertEqual(model.revision, initialRevision + 7)
         XCTAssertEqual(model.text("note"), final)
         XCTAssertTrue(model.bool("enabled"))
+        XCTAssertEqual(model.text("enabled"), "true")
         XCTAssertEqual(model.number("ratio"), 13.5)
         XCTAssertEqual(model.text("snapshot.text"), "captured")
 

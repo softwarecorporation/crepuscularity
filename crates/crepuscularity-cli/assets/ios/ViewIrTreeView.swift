@@ -72,7 +72,7 @@ public struct ViewNodeView: View {
 
         case .scroll(let axis, let style, let children):
             let gap: CGFloat = 8
-            ScrollView {
+            ScrollView(axis == .row ? .horizontal : .vertical) {
                 switch axis {
                 case .column:
                     VStack(alignment: .leading, spacing: gap) {

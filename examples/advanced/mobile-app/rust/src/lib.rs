@@ -300,6 +300,15 @@ pub unsafe extern "C" fn crepus_mobile_dispatch_change_and_store_nul(
     alloc_c_string(&dispatch_change_and_store(&action, &bind, &value_json))
 }
 
+/// Apply a JSON result from the Swift state store.
+/// # Safety
+/// `json` must be readable for `len` bytes or null with length zero.
+#[no_mangle]
+pub unsafe extern "C" fn crepus_mobile_store_result_json(json: *const c_char, len: usize) -> bool {
+    // SAFETY: The caller supplies a valid byte range for this call.
+    unsafe { c_slice(json, len) }.is_some_and(store_result_json_raw)
+}
+
 /// Evaluate a text expression from view state.
 /// # Safety
 /// All pointer/len pairs must be valid or null/0.
