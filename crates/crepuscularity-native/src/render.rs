@@ -35,6 +35,44 @@ impl Drop for MixedTextSnapshot {
     }
 }
 
+// A local name either forwards a live document/loop path or must be captured
+// from the current template. Names outside this map remain live as written.
+type HeaderPaths = HashMap<String, Option<String>>;
+
+#[derive(Clone, Copy)]
+struct RenderContext<'a> {
+    template: &'a TemplateContext,
+    header_paths: &'a HeaderPaths,
+    caller: Option<&'a Self>,
+}
+
+impl std::ops::Deref for RenderContext<'_> {
+    type Target = TemplateContext;
+
+    fn deref(&self) -> &Self::Target {
+        self.template
+    }
+}
+
+fn header_path(paths: &HeaderPaths, path: &str) -> Option<String> {
+    let path = path.trim();
+    let root = path.split('.').next().unwrap_or_default();
+    match paths.get(root) {
+        Some(base) => base
+            .as_ref()
+            .map(|base| format!("{base}{}", &path[root.len()..])),
+        None => Some(path.to_owned()),
+    }
+}
+
+fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<String> {
+    if crate::scoped_expression::is_binding_path(expr) {
+        header_path(paths, expr)
+    } else {
+        None
+    }
+}
+
 /// Render from a virtual file map (`entry` may use `#Component` suffix).
 pub fn render_from_files(
     files: &HashMap<String, String>,
@@ -96,23 +134,44 @@ pub fn render_component_file_to_ir(
         ctx,
         |nodes, child_ctx| {
             let _snapshot = MixedTextSnapshot::enter();
-            render_nodes_to_ir(nodes, child_ctx)
+            let defaults = child_ctx
+                .vars
+                .keys()
+                .filter(|name| !ctx.vars.contains_key(*name))
+                .map(|name| (name.clone(), None))
+                .collect();
+            render_with_headers(nodes, child_ctx, &defaults)
         },
     )
 }
 
 /// Lower already-parsed nodes into a [`ViewIr`].
 pub fn render_nodes_to_ir(nodes: &[Node], ctx: &TemplateContext) -> Result<ViewIr, CrepusError> {
-    let root = render_nodes_list(nodes, ctx)?;
+    render_with_headers(nodes, ctx, &HeaderPaths::new())
+}
+
+fn render_with_headers(
+    nodes: &[Node],
+    template: &TemplateContext,
+    header_paths: &HeaderPaths,
+) -> Result<ViewIr, CrepusError> {
+    let root = render_nodes_list(
+        nodes,
+        &RenderContext {
+            template,
+            header_paths,
+            caller: None,
+        },
+    )?;
     Ok(ViewIr {
         version: IR_VERSION,
         root,
     })
 }
 
-pub(crate) fn render_nodes_list(
+fn render_nodes_list(
     nodes: &[Node],
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
 ) -> Result<Vec<ViewNode>, CrepusError> {
     // Reserve enough for the large IR-producing frames before the next recursive check.
     // Grow on the same thread so the include depth guard remains active.
@@ -123,26 +182,51 @@ pub(crate) fn render_nodes_list(
 
 fn render_nodes_list_inner(
     nodes: &[Node],
-    ctx: &TemplateContext,
+    parent: &RenderContext<'_>,
 ) -> Result<Vec<ViewNode>, CrepusError> {
-    let mut ctx = Cow::Borrowed(ctx);
+    let mut template = Cow::Borrowed(parent.template);
+    let mut header_paths = Cow::Borrowed(parent.header_paths);
     let mut out = Vec::new();
     let mut declaration_snapshot = None;
     for node in nodes {
         if let Node::LetDecl(decl) = node {
-            if decl.is_default && ctx.vars.contains_key(&decl.name) {
+            if decl.is_default && template.vars.contains_key(&decl.name) {
                 continue;
             }
-            let val = eval_expr(&decl.expr, &ctx)?;
-            ctx.to_mut().vars.insert(decl.name.clone(), val);
+            let val = eval_expr(&decl.expr, &template)?;
+            let path = forwarded_header_path(&header_paths, &decl.expr);
+            template.to_mut().vars.insert(decl.name.clone(), val);
+            header_paths.to_mut().insert(decl.name.clone(), path);
             declaration_snapshot.get_or_insert_with(MixedTextSnapshot::enter);
             continue;
         }
+        let ctx = RenderContext {
+            template: &template,
+            header_paths: &header_paths,
+            ..*parent
+        };
         if let Node::Include(inc) = node {
             let _snapshot = MixedTextSnapshot::enter();
             let (inner_nodes, inner_ctx, _include_guard) =
                 include_expand::expand_include(inc, &ctx)?;
-            out.extend(render_nodes_list(&inner_nodes, &inner_ctx)?);
+            // The include context contains only defaults and explicit props. A
+            // forwarded path can still be resolved by the shell under its original name.
+            let mut paths: HeaderPaths = inner_ctx
+                .vars
+                .keys()
+                .map(|name| (name.clone(), None))
+                .collect();
+            for (name, expr) in &inc.props {
+                paths.insert(name.clone(), forwarded_header_path(ctx.header_paths, expr));
+            }
+            out.extend(render_nodes_list(
+                &inner_nodes,
+                &RenderContext {
+                    template: &inner_ctx,
+                    header_paths: &paths,
+                    caller: Some(&ctx),
+                },
+            )?);
             continue;
         }
         out.push(render_node(node, &ctx)?);
@@ -150,7 +234,7 @@ fn render_nodes_list_inner(
     Ok(out)
 }
 
-fn render_node(node: &Node, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_node(node: &Node, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     match node {
         Node::Element(el) => render_element(el, ctx),
         Node::Text(parts) => Ok(ViewNode::Text {
@@ -197,7 +281,7 @@ fn stack_column_raw(children: Vec<ViewNode>) -> ViewNode {
     }
 }
 
-fn render_element(el: &Element, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_element(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     reject_unsupported_control_state(el, ctx)?;
     let picker = matches!(
         el.tag.to_ascii_lowercase().as_str(),
@@ -359,7 +443,7 @@ fn render_element(el: &Element, ctx: &TemplateContext) -> Result<ViewNode, Crepu
     Ok(node)
 }
 
-fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     let tag = el.tag.to_ascii_lowercase();
     let tag = tag.as_str();
 
@@ -442,11 +526,16 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
     let declared_axis = declared_scroll_axis(tag, el, ctx)?;
     let axis = declared_axis.unwrap_or(axis);
     let spacing = parse_gap_spacing(&classes);
-    let scroll_axis = style::scroll_axis(&classes, axis).or(declared_axis);
+    let scroll_axis = declared_axis.or_else(|| style::scroll_axis(&classes, axis));
     let hints = style::extract_stack_hints(classes, Some(ctx));
     let children = if tag == "slot" {
         if let Some((nodes, caller_ctx)) = &ctx.slot {
-            render_nodes_list(nodes, caller_ctx)?
+            let caller = RenderContext {
+                template: caller_ctx,
+                header_paths: &HeaderPaths::new(),
+                caller: None,
+            };
+            render_nodes_list(nodes, ctx.caller.unwrap_or(&caller))?
         } else {
             render_nodes_list(&el.children, ctx)?
         }
@@ -454,14 +543,20 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
         render_nodes_list(&el.children, ctx)?
     };
 
+    // A `section` is an ordinary stack that may carry a title above its children.
+    let (header, header_bind) = if tag == "section" {
+        section_header(el, ctx)?
+    } else {
+        (None, None)
+    };
     if let Some(scroll_axis) = scroll_axis {
         return Ok(ViewNode::Scroll {
             axis: scroll_axis,
             on_long_press: None,
             style: hints.style.opt(),
             children: vec![ViewNode::Stack {
-                header: None,
-                header_bind: None,
+                header,
+                header_bind,
                 axis,
                 spacing,
                 align_items: hints.align_items,
@@ -476,12 +571,6 @@ fn render_element_inner(el: &Element, ctx: &TemplateContext) -> Result<ViewNode,
         });
     }
 
-    // A `section` is an ordinary stack that may carry a title above its children.
-    let (header, header_bind) = if tag == "section" {
-        section_header(el, ctx)?
-    } else {
-        (None, None)
-    };
     Ok(ViewNode::Stack {
         header,
         header_bind,
@@ -512,11 +601,11 @@ fn declared_scroll_axis(
     })
 }
 
-/// The `header` of a `section`: the text of a literal, or the dotted path of an
-/// expression that the shell resolves.
+/// The `header` of a `section`: literal or captured text, or a dotted path
+/// that the shell can still resolve.
 fn section_header(
     el: &Element,
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
 ) -> Result<(Option<String>, Option<String>), CrepusError> {
     let mut headers = el
         .bindings
@@ -528,16 +617,21 @@ fn section_header(
     if headers.next().is_some() {
         return Err(CrepusError::render("duplicate header binding"));
     }
-    if crepuscularity_core::eval::eval_literal(&header.value).is_some() {
-        return Ok((binding_string(el, "header", ctx)?, None));
+    if crepuscularity_core::eval::eval_literal(&header.value).is_none() {
+        let Some(bind) = binding_raw(el, "header")? else {
+            return Ok((None, None));
+        };
+        if let Some(path) = header_path(ctx.header_paths, &bind) {
+            return Ok((None, Some(path)));
+        }
     }
-    Ok((None, binding_raw(el, "header")?))
+    Ok((binding_string(el, "header", ctx)?, None))
 }
 
 /// The content of a button beyond its label text. A button whose children are all
 /// text keeps them as its label; any other child, such as a row holding a label and
 /// a tag, is lowered as content that the shell draws inside the button.
-fn button_children(el: &Element, ctx: &TemplateContext) -> Result<Vec<ViewNode>, CrepusError> {
+fn button_children(el: &Element, ctx: &RenderContext<'_>) -> Result<Vec<ViewNode>, CrepusError> {
     if el
         .children
         .iter()
@@ -551,7 +645,7 @@ fn button_children(el: &Element, ctx: &TemplateContext) -> Result<Vec<ViewNode>,
 fn render_form_element(
     tag: &str,
     el: &Element,
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
     classes: &[String],
 ) -> Result<Option<ViewNode>, CrepusError> {
     let input_type = if ["input", "textfield", "textinput", "textarea"].contains(&tag) {
@@ -910,7 +1004,7 @@ fn render_form_element(
 fn render_layout_element(
     tag: &str,
     el: &Element,
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
     classes: &[String],
 ) -> Result<Option<ViewNode>, CrepusError> {
     if tag == "badge" {
@@ -994,7 +1088,7 @@ fn render_layout_element(
 fn render_media_element(
     tag: &str,
     el: &Element,
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
     classes: &[String],
 ) -> Result<Option<ViewNode>, CrepusError> {
     if tag == "iframe" {
@@ -1048,7 +1142,7 @@ fn render_media_element(
 fn render_list_element(
     tag: &str,
     el: &Element,
-    ctx: &TemplateContext,
+    ctx: &RenderContext<'_>,
     classes: &[String],
 ) -> Result<Option<ViewNode>, CrepusError> {
     if tag == "ul" || tag == "ol" || tag == "list" || tag == "flatlist" {
@@ -1520,7 +1614,7 @@ fn text_bind(parts: &[TextPart]) -> Option<String> {
     crepuscularity_core::text_binding::encode_text_binding(parts)
 }
 
-fn render_if(block: &IfBlock, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_if(block: &IfBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     crepuscularity_core::eval::validate_expr(&block.condition)?;
     Ok(ViewNode::If {
         condition: block.condition.clone(),
@@ -1533,17 +1627,29 @@ fn render_if(block: &IfBlock, ctx: &TemplateContext) -> Result<ViewNode, CrepusE
     })
 }
 
-fn render_for(block: &ForBlock, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     crate::scoped_expression::validate_collection_expr(&block.iterator)?;
+    let item_name = block.pattern.trim();
+    // A runtime item shadows even a same-named prop for the duration of the body.
+    let mut paths = Cow::Borrowed(ctx.header_paths);
+    if paths.contains_key(item_name) {
+        paths.to_mut().remove(item_name);
+    }
     Ok(ViewNode::ForEach {
         bind: block.iterator.clone(),
-        item_name: block.pattern.trim().to_string(),
-        item_body: render_nodes_list(&block.body, ctx)?,
+        item_name: item_name.to_string(),
+        item_body: render_nodes_list(
+            &block.body,
+            &RenderContext {
+                header_paths: &paths,
+                ..*ctx
+            },
+        )?,
         style: None,
     })
 }
 
-fn render_match(block: &MatchBlock, ctx: &TemplateContext) -> Result<ViewNode, CrepusError> {
+fn render_match(block: &MatchBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     let val = eval_expr(&block.expr, ctx)?;
     let value = value_to_str(&val);
 
@@ -1572,6 +1678,144 @@ mod tests {
     use super::*;
     use crepuscularity_core::ast::TextPart;
     use crepuscularity_core::context::TemplateContext;
+
+    fn stack_header(node: &ViewNode) -> (Option<&str>, Option<&str>) {
+        let ViewNode::Stack {
+            header,
+            header_bind,
+            ..
+        } = node
+        else {
+            panic!("expected a section stack, got {node:?}");
+        };
+        (header.as_deref(), header_bind.as_deref())
+    }
+
+    #[test]
+    fn scroll_axis_overrides_conflicting_overflow_but_classes_still_supply_a_default() {
+        use StackAxis::{Column, Row};
+        for (source, scroll, layout) in [
+            (r#"scroll axis="row" overflow-y-auto"#, Row, Row),
+            (
+                r#"scrollview axis="vertical" overflow-x-scroll flex-row"#,
+                Column,
+                Column,
+            ),
+            ("scroll overflow-x-auto", Row, Column),
+        ] {
+            let ir = render_template_to_ir(source, &TemplateContext::new()).unwrap();
+            let [ViewNode::Scroll { axis, children, .. }] = ir.root.as_slice() else {
+                panic!("expected a scroll for {source}");
+            };
+            let [ViewNode::Stack { axis: inner, .. }] = children.as_slice() else {
+                panic!("expected a content stack for {source}");
+            };
+            assert_eq!((*axis, *inner), (scroll, layout), "{source}");
+        }
+    }
+
+    #[test]
+    fn scrolling_sections_keep_literal_and_live_headers_on_the_content_stack() {
+        let mut ctx = TemplateContext::new();
+        ctx.set("title", "Initial");
+        for (source, expected) in [
+            (
+                r#"section overflow-auto header="Recent""#,
+                (Some("Recent"), None),
+            ),
+            (
+                "section overflow-y-auto header={title}",
+                (None, Some("title")),
+            ),
+        ] {
+            let ir = render_template_to_ir(source, &ctx).unwrap();
+            let [ViewNode::Scroll { children, .. }] = ir.root.as_slice() else {
+                panic!("expected a scrolling section for {source}");
+            };
+            assert_eq!(stack_header(&children[0]), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn included_headers_capture_local_props_but_keep_document_paths_live() {
+        let files = HashMap::from([
+            (
+                "main.crepus".into(),
+                concat!(
+                    "include card.crepus title=\"Prop\" other={title}\n",
+                    "  section header={title}\n",
+                    "section header={title}",
+                )
+                .into(),
+            ),
+            (
+                "card.crepus".into(),
+                "section header={title}\nsection header={other}\nslot".into(),
+            ),
+        ]);
+        let mut ctx = TemplateContext::new();
+        ctx.set("title", "Root");
+        let ir = render_from_files(&files, "main.crepus", &ctx).unwrap();
+        assert_eq!(stack_header(&ir.root[0]), (Some("Prop"), None));
+        assert_eq!(stack_header(&ir.root[1]), (None, Some("title")));
+        let ViewNode::Stack { children, .. } = &ir.root[2] else {
+            panic!("expected a slot");
+        };
+        assert_eq!(stack_header(&children[0]), (None, Some("title")));
+        assert_eq!(stack_header(&ir.root[3]), (None, Some("title")));
+    }
+
+    #[test]
+    fn loop_headers_shadow_props_and_survive_forwarding_through_an_include() {
+        let files = HashMap::from([
+            (
+                "main.crepus".into(),
+                "include card.crepus row=\"Prop\"".into(),
+            ),
+            (
+                "card.crepus".into(),
+                concat!(
+                    "for row in rows\n",
+                    "  section header={row.title}\n",
+                    "  include detail.crepus item={row}\n",
+                    "section header={row}",
+                )
+                .into(),
+            ),
+            (
+                "detail.crepus".into(),
+                "$: let label = item.title\nsection header={label}".into(),
+            ),
+        ]);
+        let ir = render_from_files(&files, "main.crepus", &TemplateContext::new()).unwrap();
+        let ViewNode::ForEach { item_body, .. } = &ir.root[0] else {
+            panic!("expected a runtime loop");
+        };
+        assert_eq!(stack_header(&item_body[0]), (None, Some("row.title")));
+        assert_eq!(stack_header(&item_body[1]), (None, Some("row.title")));
+        assert_eq!(stack_header(&ir.root[1]), (Some("Prop"), None));
+    }
+
+    #[test]
+    fn component_defaults_and_declarations_capture_only_the_names_they_define() {
+        let mut ctx = TemplateContext::new();
+        ctx.set("title", "Root");
+        let ir = render_component_file_to_ir(
+            concat!(
+                "+++\n[Card.defaults]\nsubtitle = \"Default\"\n+++\n--- Card\n",
+                "section header={subtitle}\n",
+                "section header={title}\n",
+                "$: let title = \"Local\"\n",
+                "section header={title}",
+            ),
+            "Card",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(stack_header(&ir.root[0]), (Some("Default"), None));
+        assert_eq!(stack_header(&ir.root[1]), (None, Some("title")));
+        assert_eq!(stack_header(&ir.root[2]), (Some("Local"), None));
+    }
 
     #[test]
     fn test_render_text_inline_literal_only() {
