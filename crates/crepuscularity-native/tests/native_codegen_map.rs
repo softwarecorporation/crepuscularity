@@ -220,6 +220,17 @@ fn a_button_shows_its_content_and_a_tap_names_the_item() {
             "CrepusStateStore.text(\"item.tag\", scopeName = \"item\"",
         ],
     );
+    on_both(
+        "for row in rows\n  button @click=\"choose\"\n    {row.name}\n    span \"Tag\"",
+        &[
+            "Text(CrepusActions.model.text(\"row.name\", scopeName: \"row\"",
+            "Text(\"Tag\")",
+        ],
+        &[
+            "Text(CrepusStateStore.text(\"row.name\", scopeName = \"row\"",
+            "Text(\"Tag\")",
+        ],
+    );
 }
 
 #[test]

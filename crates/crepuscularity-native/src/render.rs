@@ -50,6 +50,7 @@ struct RenderContext<'a> {
     template: &'a TemplateContext,
     header_paths: &'a HeaderPaths,
     loop_depth: usize,
+    button_content: bool,
     caller: Option<&'a Self>,
 }
 
@@ -167,6 +168,7 @@ fn render_with_headers(
             template,
             header_paths,
             loop_depth: 0,
+            button_content: false,
             caller: None,
         },
     )?;
@@ -232,6 +234,7 @@ fn render_nodes_list_inner(
                     template: &inner_ctx,
                     header_paths: &paths,
                     loop_depth: ctx.loop_depth,
+                    button_content: ctx.button_content,
                     caller: Some(&ctx),
                 },
             )?);
@@ -268,7 +271,13 @@ fn render_node(node: &Node, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusE
         )),
         Node::RawText(expr) => Ok(ViewNode::Text {
             content: value_to_str(&eval_expr(expr, ctx)?),
-            bind: None,
+            // A structured button draws its children instead of its label parts.
+            // Resolve aliases here; the native model cannot see template locals.
+            bind: if ctx.button_content {
+                forwarded_header_path(ctx.header_paths, expr).map(|binding| binding.path)
+            } else {
+                None
+            },
             style: None,
         }),
         Node::RawHtml(_) => Err(CrepusError::render("View IR does not support raw HTML")),
@@ -542,6 +551,7 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
                     template: caller_ctx,
                     header_paths: ctx.caller.map_or(&empty, |caller| caller.header_paths),
                     loop_depth: ctx.loop_depth,
+                    button_content: ctx.button_content,
                     caller: ctx.caller.and_then(|caller| caller.caller),
                 },
             )?
@@ -657,7 +667,13 @@ fn button_children(el: &Element, ctx: &RenderContext<'_>) -> Result<Vec<ViewNode
     {
         return Ok(Vec::new());
     }
-    render_nodes_list(&el.children, ctx)
+    render_nodes_list(
+        &el.children,
+        &RenderContext {
+            button_content: true,
+            ..*ctx
+        },
+    )
 }
 
 fn render_form_element(
