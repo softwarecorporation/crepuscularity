@@ -9,11 +9,12 @@ readme = "../../README.md"
 
 [features]
 default = []
-web-modules = ["dep:raffia", "dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_semantic", "dep:oxc_transformer", "dep:oxc_codegen", "dep:oxc_syntax"]
+web-modules = ["dep:indexmap", "dep:raffia", "dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_semantic", "dep:oxc_transformer", "dep:oxc_codegen", "dep:oxc_syntax"]
 # JSON Schema export for Swift/Kotlin/quicktype pipelines (`export-view-ir-schema` binary).
 schema = ["dep:schemars"]
 
 [dependencies]
+indexmap = { version = "2", optional = true }
 raffia = { version = "=0.13.0", optional = true }
 crepuscularity-core = { path = "../crepuscularity-core", version = "0.6.1" }
 serde = { workspace = true }
