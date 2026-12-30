@@ -35,6 +35,27 @@ final class QueuedEditsTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedControlsRefreshFromTheEditedRow() throws {
+        CrepusRustActions.install()
+        let model = CrepusStateStore.shared
+        model.applyResult(#"{"ok":true,"value":{"rows":[{"title":"first"},{"title":"second","enabled":false}]}}"#)
+        let revision = model.revision
+        CrepusActions.performChange(nil, bind: "rows.1.title", value: "updated")
+        CrepusActions.performChange("sync", bind: "rows.1.enabled", value: true)
+        let deadline = Date().addingTimeInterval(10)
+        while model.revision < revision + 2 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertEqual(model.revision, revision + 2)
+        let rows = model.items("rows")
+        XCTAssertEqual(rows.count, 2)
+        let row = try XCTUnwrap(rows.last)
+        XCTAssertEqual(model.text("row.title", scopeName: "row", scope: row), "updated")
+        XCTAssertTrue(model.bool("row.enabled", scopeName: "row", scope: row))
+        XCTAssertEqual(model.text("rows.0.title"), "first")
+    }
+
+    @MainActor
     func testQueuedEditsCommitInOrderWithCapturedValues() throws {
         CrepusRustActions.install()
         let model = CrepusStateStore.shared
