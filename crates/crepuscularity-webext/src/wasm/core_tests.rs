@@ -24,6 +24,21 @@ fn test_to_js_and_from_js() {
 }
 
 #[wasm_bindgen_test]
+fn test_to_js_primitives() {
+    let int_val: i32 = -42;
+    let js_int = to_js(&int_val).expect("to_js should succeed");
+    assert_eq!(js_int.as_f64(), Some(-42.0));
+
+    let string_val = "hello world".to_string();
+    let js_string = to_js(&string_val).expect("to_js should succeed");
+    assert_eq!(js_string.as_string(), Some(string_val));
+
+    let bool_val = true;
+    let js_bool = to_js(&bool_val).expect("to_js should succeed");
+    assert_eq!(js_bool.as_bool(), Some(true));
+}
+
+#[wasm_bindgen_test]
 fn test_from_js_invalid_type() {
     let js_value = JsValue::from_str("not an object");
     let result: Result<TestStruct> = from_js(js_value);
