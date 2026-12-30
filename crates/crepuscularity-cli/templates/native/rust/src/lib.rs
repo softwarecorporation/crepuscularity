@@ -865,30 +865,33 @@ fn copy_json_to_output(result: &str, output_ptr: *mut c_char, output_len: usize)
 }
 
 fn store_result_json(raw: &str) -> bool {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(value) => {
-            let mut state = lock_action_state();
-            state.last_error = parse_action_error(raw);
-            state.last_result = raw.to_string();
-            if state.last_error.is_some() {
-                return true;
-            }
-            drop(state);
-            if let Some(fields) = value.get("value").and_then(|value| value.as_object()) {
-                let mut view_state = lock_view_state();
-                // A stale row must not commit the rest of a multi-field action.
-                let mut next = view_state.clone();
-                for (key, value) in fields {
-                    if !set_view_path(&mut next, key, value) {
-                        return false;
-                    }
-                }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let mut result = raw.to_owned();
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
+        if let Some(fields) = value.get("value").and_then(serde_json::Value::as_object) {
+            let mut view_state = lock_view_state();
+            // A stale row must not commit the rest of a multi-field action.
+            let mut next = view_state.clone();
+            if fields
+                .iter()
+                .all(|(key, field)| set_view_path(&mut next, key, field))
+            {
                 *view_state = next;
+            } else {
+                result = serde_json::json!({
+                    "ok": false,
+                    "action": value.get("action").and_then(serde_json::Value::as_str).unwrap_or("bind"),
+                    "error": "invalid binding path",
+                }).to_string();
             }
-            true
         }
-        Err(_) => false,
     }
+    let mut state = lock_action_state();
+    state.last_error = parse_action_error(&result);
+    state.last_result = result;
+    true
 }
 
 fn eval_text(expr: &str, scope_name: Option<&str>, scope_json: Option<&str>) -> String {
@@ -1602,9 +1605,19 @@ mod tests {
         assert!(lock_view_state().get("rows.1.enabled").is_none());
 
         let stale = dispatch_change_json("sync", "rows.2.enabled", "false");
-        assert!(!store_result_json(&stale));
+        assert!(store_result_json(&stale));
+        {
+            let state = lock_action_state();
+            assert_eq!(state.last_error.as_deref(), Some("invalid binding path"));
+            let result: serde_json::Value = serde_json::from_str(&state.last_result).unwrap();
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["action"], "sync");
+            assert!(result.get("value").is_none());
+        }
         assert_eq!(eval_number("syncCount", None, None), 1.0);
         assert_eq!(eval_items_json("rows", None, None), rows.to_string());
+        assert!(store_result_json(&change));
+        assert!(lock_action_state().last_error.is_none());
     }
 
     #[test]
