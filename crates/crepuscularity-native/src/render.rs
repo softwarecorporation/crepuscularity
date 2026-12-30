@@ -362,8 +362,8 @@ fn render_element(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
         | ViewNode::Link { .. }
         | ViewNode::Scroll { .. }
         | ViewNode::List { .. }
-        | ViewNode::ListItem { .. }
-        | ViewNode::Button { .. } => {}
+        | ViewNode::ListItem { .. } => {}
+        ViewNode::Button { children, .. } if !children.is_empty() => {}
         ViewNode::Tabs { .. } => {
             for child in &el.children {
                 if let Node::Element(inner) = child {
