@@ -4,7 +4,7 @@ fn test_render_ir() {
 	ir := render_ir('plugins/fixtures/hello.crepus', {
 		'name': 'Ada'
 	})!
-	assert ir.version == 5
+	assert ir.version == 7
 	html := render_html('plugins/fixtures/hello.crepus', {
 		'name': 'Ada'
 	})!

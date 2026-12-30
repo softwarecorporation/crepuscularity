@@ -240,7 +240,7 @@ public final class CrepusStateStore: ObservableObject {
 
     public func applyResult(_ json: String) {
         let stored = json.withCString { pointer in
-            crepusMobileStoreResultJson(pointer, UInt(strlen(pointer)))
+            crepusMobileStoreResultJson(pointer, UInt(json.utf8.count))
         }
         if stored {
             revision &+= 1
@@ -256,7 +256,7 @@ public final class CrepusStateStore: ObservableObject {
         _ = revision
         return expr.withCString { exprPointer in
             callOptionalArgs(scopeName, scopeJson(scope)) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                crepusMobileEvalBool(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
+                crepusMobileEvalBool(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
             }
         }
     }
@@ -265,7 +265,7 @@ public final class CrepusStateStore: ObservableObject {
         _ = revision
         return expr.withCString { exprPointer in
             callOptionalArgs(scopeName, scopeJson(scope)) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                crepusMobileEvalNumber(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
+                crepusMobileEvalNumber(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength)
             }
         }
     }
@@ -282,25 +282,7 @@ public final class CrepusStateStore: ObservableObject {
     }
 
     private func scopeJson(_ scope: Any?) -> String? {
-        guard let scope else {
-            return nil
-        }
-        switch scope {
-        case let text as String:
-            return "\"\(text.replacingOccurrences(of: "\"", with: "\\\""))\""
-        case let number as NSNumber:
-            return number.stringValue
-        case is NSNull:
-            return "null"
-        default:
-            guard JSONSerialization.isValidJSONObject(scope),
-                  let data = try? JSONSerialization.data(withJSONObject: scope),
-                  let json = String(data: data, encoding: .utf8)
-            else {
-                return nil
-            }
-            return json
-        }
+        scope.flatMap(CrepusRustActions.encodeJsonValue)
     }
 
     private func readString(
@@ -310,16 +292,20 @@ public final class CrepusStateStore: ObservableObject {
         reader: (UnsafePointer<CChar>, UInt, UnsafePointer<CChar>?, UInt, UnsafePointer<CChar>?, UInt, UnsafeMutablePointer<CChar>, UInt) -> UInt
     ) -> String {
         expr.withCString { exprPointer in
-            let capacity = 4096
-            let output = UnsafeMutablePointer<CChar>.allocate(capacity: capacity)
-            defer { output.deallocate() }
-            let written = callOptionalArgs(scopeName, scopeJson) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
-                reader(exprPointer, UInt(strlen(exprPointer)), scopeNamePointer, scopeNameLength, scopePointer, scopeLength, output, UInt(capacity))
+            callOptionalArgs(scopeName, scopeJson) { scopeNamePointer, scopeNameLength, scopePointer, scopeLength in
+                var capacity = 4096
+                while true {
+                    let output = UnsafeMutablePointer<CChar>.allocate(capacity: capacity)
+                    defer { output.deallocate() }
+                    let written = reader(exprPointer, UInt(expr.utf8.count), scopeNamePointer, scopeNameLength, scopePointer, scopeLength, output, UInt(capacity))
+                    if written < UInt(capacity) {
+                        return String(decoding: UnsafeRawBufferPointer(start: output, count: Int(written)), as: UTF8.self)
+                    }
+                    // Read-only evaluators report the full byte count, excluding the trailing NUL.
+                    guard written < UInt(Int.max) else { return "" }
+                    capacity = Int(written) + 1
+                }
             }
-            if written >= capacity {
-                return ""
-            }
-            return String(cString: output)
         }
     }
 
@@ -332,15 +318,15 @@ public final class CrepusStateStore: ObservableObject {
             return scopeName.withCString { scopeNamePointer in
                 if let scopeJson {
                     return scopeJson.withCString { scopePointer in
-                        body(scopeNamePointer, UInt(strlen(scopeNamePointer)), scopePointer, UInt(strlen(scopePointer)))
+                        body(scopeNamePointer, UInt(scopeName.utf8.count), scopePointer, UInt(scopeJson.utf8.count))
                     }
                 }
-                return body(scopeNamePointer, UInt(strlen(scopeNamePointer)), nil, 0)
+                return body(scopeNamePointer, UInt(scopeName.utf8.count), nil, 0)
             }
         }
         if let scopeJson {
             return scopeJson.withCString { scopePointer in
-                body(nil, 0, scopePointer, UInt(strlen(scopePointer)))
+                body(nil, 0, scopePointer, UInt(scopeJson.utf8.count))
             }
         }
         return body(nil, 0, nil, 0)
