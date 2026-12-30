@@ -92,7 +92,7 @@ variants set nothing in the IR.
 
 | Target | HTML elements | Styles | Layout |
 | --- | --- | --- | --- |
-| Web (`crepus web build`) | Every tag is written as the HTML tag of the same name | Classes pass to the bundled UnoCSS runtime, which makes the CSS. Raw CSS in the file is kept | What UnoCSS makes of the classes, including grid and `dark:` variants by a media query |
+| Web (`crepus web build`) | Every tag is written as the HTML tag of the same name | Classes pass to the bundled UnoCSS runtime, which makes the CSS. Raw CSS in the file is kept | UnoCSS supports grid. By default, `dark:` variants apply under a `.dark` ancestor. |
 | GPUI (Rover's pins: `crepuscularity-gpui` 0.5.8, runtime 0.4.18) | Elements are stacks; a text tag is a text run | Palette colours and opacity, type sizes and weights, borders and corners, spacing and sizing | Flex with gap, wrap and alignment, grid columns and rows, absolute and relative position |
 | SwiftUI (`aurorality swiftgen` 0.1.0) | `vstack`, `hstack`, `section`, `list`, `item`, `spacer`, `divider`, `scrollview`, `button` | Font sizes, weights, a few zinc colours, padding and gap | Stacks, lists with inset style, section headers |
 | SwiftUI (the generator on this branch) | Every node in the table above | Every style in the table above, with dark colours | Stacks, grids that wrap, lists with groups and headers, scrolling along one axis |

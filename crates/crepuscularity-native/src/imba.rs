@@ -279,18 +279,23 @@ impl Emitter {
                 on_click,
                 on_long_press,
                 style,
-                ..
+                children,
             } => {
-                let body = label_expr(label_parts, locals, "scope.")
-                    .map(|expression| self.expression(expression, locals))
-                    .unwrap_or_else(|| literal(label));
-                format!(
-                    "{pad}<button{}{}{}{}> {body}\n",
+                let attrs = format!(
+                    "{}{}{}{}",
                     attr("type", "button"),
                     classes(style.as_ref()),
                     event("click", on_click.as_ref(), false),
                     optional_attr("data-crepus-on-long-press", on_long_press.as_ref())
-                )
+                );
+                if children.is_empty() {
+                    let body = label_expr(label_parts, locals, "scope.")
+                        .map(|expression| self.expression(expression, locals))
+                        .unwrap_or_else(|| literal(label));
+                    format!("{pad}<button{attrs}> {body}\n")
+                } else {
+                    self.element("button", attrs, children, indent, locals)?
+                }
             }
             ViewNode::Stack {
                 children,

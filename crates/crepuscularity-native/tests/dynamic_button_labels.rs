@@ -1,6 +1,7 @@
 use crepuscularity_core::TemplateContext;
 use crepuscularity_native::{
-    emit_moonshine_component, emit_solid_component, emit_svelte_component, emit_vue_component,
+    emit_imba_component, emit_moonshine_component, emit_moonshine_dom_component,
+    emit_moonshine_ssr_component, emit_solid_component, emit_svelte_component, emit_vue_component,
     generate_native_source, render_template_to_ir, LabelPart, NativeCodegenTarget, ViewIr,
     ViewNode,
 };
@@ -51,6 +52,57 @@ fn all_framework_emitters_resolve_label_parts_in_loop_scope() {
             "{output}"
         );
         assert!(output.contains(r"\u007bliteral\u007d"), "{output}");
+    }
+}
+
+#[test]
+fn web_buttons_keep_conditional_content_and_text_only_labels() {
+    let ir = render_template_to_ir(
+        "button @click=pick\n  if {visible}\n    span \"Pick now\"\nbutton \"Cancel\"",
+        &TemplateContext::new(),
+    )
+    .unwrap();
+    let imba = emit_imba_component(&ir).unwrap();
+    for output in [
+        emit_moonshine_component(&ir, "Labels"),
+        emit_moonshine_dom_component(&ir, "Labels").unwrap(),
+        emit_moonshine_ssr_component(&ir, "Labels").unwrap(),
+        emit_solid_component(&ir, "Labels"),
+        emit_svelte_component(&ir),
+        emit_vue_component(&ir),
+        imba.source + &imba.bindings,
+    ] {
+        assert!(output.contains("visible"), "{output}");
+        assert_eq!(output.matches("Pick now").count(), 1, "{output}");
+        assert_eq!(output.matches("Cancel").count(), 1, "{output}");
+        assert!(output.contains("pick"), "{output}");
+    }
+}
+
+#[test]
+fn native_actions_preserve_json_and_only_interpolate_binding_paths() {
+    let mut ir = render_template_to_ir("button \"Sync\"", &TemplateContext::new()).unwrap();
+    for action in [
+        r#"{"action":"sync"}"#,
+        r#" {"kind":"sync","payload":{"msg":"{item.id}","args":[{},"{next}"]}} "#,
+        "{}",
+        "literal:{a + b}",
+        "choose:{}:{item.id}",
+    ] {
+        let ViewNode::Button { on_click, .. } = &mut ir.root[0] else {
+            panic!("expected a button");
+        };
+        *on_click = Some(action.into());
+        for target in [NativeCodegenTarget::SwiftUi, NativeCodegenTarget::Compose] {
+            let output = generate_native_source(&ir, target, "Actions");
+            if action == "choose:{}:{item.id}" {
+                assert!(output.contains(r#"perform("choose:{}:" + "#), "{output}");
+                assert!(output.contains(r#".text("item.id""#), "{output}");
+            } else {
+                let literal = serde_json::to_string(action).unwrap();
+                assert!(output.contains(&format!("perform({literal})")), "{output}");
+            }
+        }
     }
 }
 

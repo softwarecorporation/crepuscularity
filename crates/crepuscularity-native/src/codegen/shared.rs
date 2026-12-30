@@ -283,21 +283,32 @@ impl LangSyntax {
     /// A handler's text with every `{path}` read from the model, so a tap inside a loop
     /// sends `choose:0` and not the literal `choose:{item.id}`.
     pub(super) fn handler_text(&self, handler: &str, scopes: &[ScopeBinding]) -> String {
+        // The shell parses JSON actions itself. Even a string containing `{path}`
+        // inside a payload is data, not part of the handler template.
+        if handler.trim_start().starts_with(['{', '['])
+            && serde_json::from_str::<serde::de::IgnoredAny>(handler).is_ok()
+        {
+            return format!("\"{}\"", self.escape(handler));
+        }
         let mut parts = Vec::new();
         let mut rest = handler;
-        while let Some(start) = rest.find('{') {
+        let mut offset = 0;
+        while let Some(start) = rest[offset..].find('{').map(|pos| offset + pos) {
             let Some(end) = rest[start..].find('}').map(|end| start + end) else {
                 break;
             };
             let literal = &rest[..start];
             let expr = rest[start + 1..end].trim();
+            if !crate::scoped_expression::is_binding_path(expr) {
+                offset = end + 1;
+                continue;
+            }
             rest = &rest[end + 1..];
+            offset = 0;
             if !literal.is_empty() {
                 parts.push(format!("\"{}\"", self.escape(literal)));
             }
-            if !expr.is_empty() {
-                parts.push(self.model_text(expr, scopes));
-            }
+            parts.push(self.model_text(expr, scopes));
         }
         if !rest.is_empty() || parts.is_empty() {
             parts.push(format!("\"{}\"", self.escape(rest)));

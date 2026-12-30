@@ -351,15 +351,19 @@ fn emit_text_and_media_node(
             on_click,
             on_long_press,
             style,
-            ..
+            children,
         } => format!(
             "{pad}<button type=\"button\"{}{}{}>{}</button>",
             class_attr(style.as_ref()),
             opt_on_click(on_click.as_ref()),
             opt_on_long_press(on_long_press.as_ref()),
-            label_expr(label_parts, locals, "scope().")
-                .map(|expr| format!("{{{expr}}}"))
-                .unwrap_or_else(|| jsx_text(label))
+            if children.is_empty() {
+                label_expr(label_parts, locals, "scope().")
+                    .map(|expr| format!("{{{expr}}}"))
+                    .unwrap_or_else(|| jsx_text(label))
+            } else {
+                format!("\n{}\n{pad}", emit_children(children, indent + 1, locals))
+            }
         ),
         ViewNode::Badge {
             label, tone, style, ..

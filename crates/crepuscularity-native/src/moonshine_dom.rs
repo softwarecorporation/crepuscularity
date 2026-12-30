@@ -228,16 +228,20 @@ fn node_expr(node: &ViewNode, locals: &[LocalBinding]) -> Result<String, String>
             on_click,
             on_long_press,
             style,
-            ..
+            children: nodes,
         } => {
             let mut props = style_props(style.as_ref());
             props.push("type: \"button\"".into());
             event(&mut props, "onClick", on_click.as_deref(), "");
             long_press(&mut props, on_long_press.as_ref());
-            let text = label_expr(label_parts, locals, "scope().")
-                .map(|value| format!("() => {value}"))
-                .unwrap_or_else(|| js(label));
-            element("button", props, Some(text))
+            let body = if nodes.is_empty() {
+                label_expr(label_parts, locals, "scope().")
+                    .map(|value| format!("() => {value}"))
+                    .unwrap_or_else(|| js(label))
+            } else {
+                children(nodes, locals)?
+            };
+            element("button", props, Some(body))
         }
         ViewNode::Input {
             placeholder,
