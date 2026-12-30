@@ -273,8 +273,12 @@ impl LangSyntax {
         &self,
         header: Option<&str>,
         header_bind: Option<&str>,
+        scope_depth: Option<usize>,
         scopes: &[ScopeBinding],
     ) -> Option<String> {
+        let scopes = scope_depth
+            .and_then(|depth| scopes.get(..depth))
+            .unwrap_or(scopes);
         header
             .map(|header| format!("\"{}\"", self.escape(header)))
             .or_else(|| header_bind.map(|bind| self.model_text(bind, scopes)))

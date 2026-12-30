@@ -1006,6 +1006,7 @@ mod tests {
         let node = ViewNode::Stack {
             header: None,
             header_bind: None,
+            header_scope_depth: None,
             axis: crate::ir::StackAxis::Column,
             spacing: None,
             align_items: None,

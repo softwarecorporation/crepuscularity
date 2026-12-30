@@ -137,6 +137,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             justify_content,
             header,
             header_bind,
+            header_scope_depth,
             style,
             children,
             ..
@@ -165,9 +166,12 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 format!("{pad}{view}(alignment: {align}, spacing: {gap:.1}) {{\n{inner}\n{pad}}}")
             };
             // A stack with a header shows the title on a line above its content.
-            if let Some(title) =
-                SWIFT.header_text(header.as_deref(), header_bind.as_deref(), scopes)
-            {
+            if let Some(title) = SWIFT.header_text(
+                header.as_deref(),
+                header_bind.as_deref(),
+                *header_scope_depth,
+                scopes,
+            ) {
                 let inner = out
                     .lines()
                     .map(|line| format!("{}{line}", indent_str(1)))
@@ -431,6 +435,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                 &ViewNode::Stack {
                     header: None,
                     header_bind: None,
+                    header_scope_depth: None,
                     axis: *axis,
                     spacing: Some(8.0),
                     align_items: None,
@@ -471,13 +476,14 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                         on_long_press: None,
                         header,
                         header_bind,
+                        header_scope_depth,
                         style: None,
                         children,
                     } = child
                     {
                         // A plain stack inside a list is a group of rows, titled by its header.
                         let inner = swiftui_children(children, indent + 2, scopes);
-                        match SWIFT.header_text(header.as_deref(), header_bind.as_deref(), scopes) {
+                        match SWIFT.header_text(header.as_deref(), header_bind.as_deref(), *header_scope_depth, scopes) {
                             Some(title) => format!(
                                 "{row_pad}Section {{\n{inner}\n{row_pad}}} header: {{\n{}Text({title})\n{row_pad}}}",
                                 indent_str(indent + 2)

@@ -211,11 +211,17 @@ fn compose_child(
         ViewNode::Stack {
             header,
             header_bind,
+            header_scope_depth,
             style,
             ..
         } => {
             base_modifier = compose_visibility(base_modifier, style.as_ref());
-            KOTLIN.header_text(header.as_deref(), header_bind.as_deref(), scopes)
+            KOTLIN.header_text(
+                header.as_deref(),
+                header_bind.as_deref(),
+                *header_scope_depth,
+                scopes,
+            )
         }
         _ => None,
     };
@@ -1382,11 +1388,17 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
             axis: StackAxis::Column,
             header,
             header_bind,
+            header_scope_depth,
             style,
             children,
             ..
         } => (
-            KOTLIN.header_text(header.as_deref(), header_bind.as_deref(), scopes),
+            KOTLIN.header_text(
+                header.as_deref(),
+                header_bind.as_deref(),
+                *header_scope_depth,
+                scopes,
+            ),
             children.as_slice(),
             style.as_ref(),
             compose_gesture_modifier(node, None, scopes),

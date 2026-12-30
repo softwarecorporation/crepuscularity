@@ -402,6 +402,10 @@ pub enum ViewNode {
         /// The dotted path of a `section header={expr}`, resolved by the shell.
         #[serde(skip_serializing_if = "Option::is_none")]
         header_bind: Option<String>,
+        /// Number of enclosing loops visible at the path's origin. Zero means
+        /// the document; an absent limit uses all enclosing loops.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        header_scope_depth: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         style: Option<ViewStyle>,
         children: Vec<ViewNode>,

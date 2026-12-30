@@ -37,12 +37,19 @@ impl Drop for MixedTextSnapshot {
 
 // A local name either forwards a live document/loop path or must be captured
 // from the current template. Names outside this map remain live as written.
-type HeaderPaths = HashMap<String, Option<String>>;
+type HeaderPaths = HashMap<String, Option<HeaderPath>>;
+
+#[derive(Clone)]
+struct HeaderPath {
+    path: String,
+    loop_depth: usize,
+}
 
 #[derive(Clone, Copy)]
 struct RenderContext<'a> {
     template: &'a TemplateContext,
     header_paths: &'a HeaderPaths,
+    loop_depth: usize,
     caller: Option<&'a Self>,
 }
 
@@ -54,17 +61,21 @@ impl std::ops::Deref for RenderContext<'_> {
     }
 }
 
-fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<String> {
+fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<HeaderPath> {
     if !crate::scoped_expression::is_binding_path(expr) {
         return None;
     }
     let path = expr.trim();
     let root = path.split('.').next().unwrap_or_default();
     match paths.get(root) {
-        Some(base) => base
-            .as_ref()
-            .map(|base| format!("{base}{}", &path[root.len()..])),
-        None => Some(path.to_owned()),
+        Some(base) => base.as_ref().map(|base| HeaderPath {
+            path: format!("{}{}", base.path, &path[root.len()..]),
+            loop_depth: base.loop_depth,
+        }),
+        None => Some(HeaderPath {
+            path: path.to_owned(),
+            loop_depth: 0,
+        }),
     }
 }
 
@@ -155,6 +166,7 @@ fn render_with_headers(
         &RenderContext {
             template,
             header_paths,
+            loop_depth: 0,
             caller: None,
         },
     )?;
@@ -219,6 +231,7 @@ fn render_nodes_list_inner(
                 &RenderContext {
                     template: &inner_ctx,
                     header_paths: &paths,
+                    loop_depth: ctx.loop_depth,
                     caller: Some(&ctx),
                 },
             )?);
@@ -266,6 +279,7 @@ fn stack_column_raw(children: Vec<ViewNode>) -> ViewNode {
     ViewNode::Stack {
         header: None,
         header_bind: None,
+        header_scope_depth: None,
         axis: StackAxis::Column,
         spacing: None,
         align_items: None,
@@ -520,12 +534,17 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
     let hints = style::extract_stack_hints(classes, Some(ctx));
     let children = if tag == "slot" {
         if let Some((nodes, caller_ctx)) = &ctx.slot {
-            let caller = RenderContext {
-                template: caller_ctx,
-                header_paths: &HeaderPaths::new(),
-                caller: None,
-            };
-            render_nodes_list(nodes, ctx.caller.unwrap_or(&caller))?
+            // Slots use the caller's names inside the callee's runtime loops.
+            let empty = HeaderPaths::new();
+            render_nodes_list(
+                nodes,
+                &RenderContext {
+                    template: caller_ctx,
+                    header_paths: ctx.caller.map_or(&empty, |caller| caller.header_paths),
+                    loop_depth: ctx.loop_depth,
+                    caller: ctx.caller.and_then(|caller| caller.caller),
+                },
+            )?
         } else {
             render_nodes_list(&el.children, ctx)?
         }
@@ -539,6 +558,11 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
     } else {
         (None, None)
     };
+    let header_scope_depth = header_bind
+        .as_ref()
+        .map(|binding| binding.loop_depth)
+        .filter(|&depth| depth < ctx.loop_depth);
+    let header_bind = header_bind.map(|binding| binding.path);
     if let Some(scroll_axis) = scroll_axis {
         return Ok(ViewNode::Scroll {
             axis: scroll_axis,
@@ -547,6 +571,7 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
             children: vec![ViewNode::Stack {
                 header,
                 header_bind,
+                header_scope_depth,
                 axis,
                 spacing,
                 align_items: hints.align_items,
@@ -564,6 +589,7 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
     Ok(ViewNode::Stack {
         header,
         header_bind,
+        header_scope_depth,
         axis,
         spacing,
         align_items: hints.align_items,
@@ -596,7 +622,7 @@ fn declared_scroll_axis(
 fn section_header(
     el: &Element,
     ctx: &RenderContext<'_>,
-) -> Result<(Option<String>, Option<String>), CrepusError> {
+) -> Result<(Option<String>, Option<HeaderPath>), CrepusError> {
     let mut headers = el
         .bindings
         .iter()
@@ -1629,10 +1655,15 @@ fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
     crate::scoped_expression::validate_collection_expr(&block.iterator)?;
     let item_name = block.pattern.trim();
     // A runtime item shadows even a same-named prop for the duration of the body.
-    let mut paths = Cow::Borrowed(ctx.header_paths);
-    if paths.contains_key(item_name) {
-        paths.to_mut().remove(item_name);
-    }
+    let loop_depth = ctx.loop_depth + 1;
+    let mut paths = ctx.header_paths.clone();
+    paths.insert(
+        item_name.to_owned(),
+        Some(HeaderPath {
+            path: item_name.to_owned(),
+            loop_depth,
+        }),
+    );
     Ok(ViewNode::ForEach {
         bind: block.iterator.clone(),
         item_name: item_name.to_string(),
@@ -1640,6 +1671,7 @@ fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
             &block.body,
             &RenderContext {
                 header_paths: &paths,
+                loop_depth,
                 ..*ctx
             },
         )?,

@@ -149,6 +149,7 @@ export type ViewNode =
       onLongPress?: string;
       header?: string;
       headerBind?: string;
+      headerScopeDepth?: number;
       children: ViewNode[];
     } & Styled)
   | ({

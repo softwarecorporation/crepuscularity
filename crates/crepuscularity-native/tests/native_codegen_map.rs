@@ -126,6 +126,52 @@ fn a_section_shows_its_header_as_a_title() {
 }
 
 #[test]
+fn forwarded_section_headers_keep_their_row_when_an_include_shadows_it() {
+    let files = std::collections::HashMap::from([
+        (
+            "main.crepus".into(),
+            concat!(
+                "$: let account = row\n",
+                "for row in rows\n",
+                "  include card.crepus outer={row} owner={account}\n",
+                "    section header={row.description}",
+            )
+            .into(),
+        ),
+        (
+            "card.crepus".into(),
+            concat!(
+                "for row in others\n",
+                "  list inset\n",
+                "    section header={outer.title}\n",
+                "    section header={row.subtitle}\n",
+                "    section header={owner.name}\n",
+                "  slot",
+            )
+            .into(),
+        ),
+    ]);
+    let mut ctx = TemplateContext::new();
+    ctx.set("row", "Document");
+    let ir = crepuscularity_native::render_from_files(&files, "main.crepus", &ctx).unwrap();
+    let ir = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    for (target, sep) in [
+        (NativeCodegenTarget::SwiftUi, ": "),
+        (NativeCodegenTarget::Compose, " = "),
+    ] {
+        let source = generate_native_source(&ir, target, "Screen");
+        for (field, suffix) in [("title", ""), ("description", ""), ("subtitle", "__depth1")] {
+            let read = format!("text(\"row.{field}\", scopeName{sep}\"row\", scope{sep}`__crepusItem_726f77{suffix}`)");
+            assert!(source.contains(&read), "{target:?} lacks {read}:\n{source}");
+        }
+        assert!(
+            source.contains("text(\"row.name\")"),
+            "{target:?}:\n{source}"
+        );
+    }
+}
+
+#[test]
 fn a_button_of_plain_text_is_a_text_button() {
     on_both(
         "div\n  button @click=\"go\"\n    \"Go\"",

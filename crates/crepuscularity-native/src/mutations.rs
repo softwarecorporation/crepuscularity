@@ -187,6 +187,7 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 justify_content: ojc,
                 header: oh,
                 header_bind: ohb,
+                header_scope_depth: ohd,
                 style: os,
                 children: och,
                 ..
@@ -199,6 +200,7 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 justify_content: njc,
                 header: nh,
                 header_bind: nhb,
+                header_scope_depth: nhd,
                 style: ns,
                 children: nch,
                 ..
@@ -211,6 +213,7 @@ fn diff_node(old: &ViewNode, new: &ViewNode, path: &[usize], out: &mut Vec<IrMut
                 || olp != nlp
                 || oh != nh
                 || ohb != nhb
+                || ohd != nhd
             {
                 out.push(IrMutation::ReplaceNode {
                     path: path.to_vec(),
