@@ -1386,6 +1386,9 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
     let (title, children, style, gesture) = match node {
         ViewNode::Stack {
             axis: StackAxis::Column,
+            spacing: None,
+            align_items: None,
+            justify_content: None,
             header,
             header_bind,
             header_scope_depth,
@@ -1621,6 +1624,25 @@ mod layout_tests {
         assert!(output.contains("Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically)"));
         assert_eq!(output.matches("vertical = 10.dp").count(), 1);
         assert!(!output.contains("HorizontalDivider("));
+    }
+
+    #[test]
+    fn inset_lists_keep_explicit_column_layout_inside_one_row() {
+        for (hint, layout) in [
+            ("gap-8", "verticalArrangement = Arrangement.spacedBy(32.dp)"),
+            ("items-end", "horizontalAlignment = Alignment.End"),
+            (
+                "justify-between",
+                "verticalArrangement = Arrangement.SpaceBetween",
+            ),
+        ] {
+            let output = generated(&format!(
+                "list inset\n  vstack {hint}\n    span \"A\"\n    span \"B\""
+            ));
+            assert!(output.contains(layout), "{output}");
+            assert_eq!(output.matches("vertical = 10.dp").count(), 1);
+            assert!(!output.contains("HorizontalDivider("));
+        }
     }
 
     #[test]

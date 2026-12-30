@@ -651,7 +651,7 @@ fn button_children(el: &Element, ctx: &RenderContext<'_>) -> Result<Vec<ViewNode
     if el
         .children
         .iter()
-        .all(|child| matches!(child, Node::Text(_)))
+        .all(|child| matches!(child, Node::Text(_) | Node::RawText(_)))
     {
         return Ok(Vec::new());
     }

@@ -109,7 +109,7 @@ fn native_actions_preserve_json_and_only_interpolate_binding_paths() {
 #[test]
 fn native_generators_read_dynamic_label_expressions() {
     let ir = render_template_to_ir(
-        "for row in rows\n  button @click=choose \"Open {row.label}\"",
+        "for row in rows\n  button @click=choose \"Open {row.label}\"\n  button\n    {row.name}",
         &TemplateContext::new(),
     )
     .unwrap();
@@ -117,6 +117,7 @@ fn native_generators_read_dynamic_label_expressions() {
         let output = generate_native_source(&ir, target, "Labels");
         assert!(output.contains("\"Open \" + "), "{output}");
         assert!(output.contains(".text(\"row.label\""), "{output}");
+        assert!(output.contains(".text(\"row.name\""), "{output}");
     }
 }
 
