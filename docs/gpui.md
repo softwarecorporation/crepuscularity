@@ -275,21 +275,20 @@ impl Render for Card {
 
 ### Asset Loading
 
-GPUI supports loading images and other assets:
+Register your application's `AssetSource` with `Application::with_assets`. Use a
+literal, relative asset name in `src` for `img`, `image`, and `svg`:
 
 ```rust
-struct ImageView {
-    image: gpui::SharedString,
-}
-
-impl Render for ImageView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        view! {r#"
-            img src={self.image.clone()} w-32 h-32 object-cover rounded
-        "#}
-    }
-}
+view! {r#"
+div flex items-center
+  img src="images/logo.png" alt="Logo" w-32 h-32
+  svg src="icons/save.svg" alt="Save" text-blue-500
+"#}
 ```
+
+Each unset SVG dimension defaults to one rem. Raster images use their intrinsic
+size. Both `view!` and the runtime reject dynamic sources, URLs, `..` segments,
+and filesystem `path` bindings. Use a native component for other image sources.
 
 ## Hot Reload
 

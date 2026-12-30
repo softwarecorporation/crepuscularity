@@ -1,3 +1,4 @@
+use crepuscularity_core::ast::Binding;
 use crepuscularity_core::tailwind::{
     parse_arbitrary_length_token, parse_length_token, parse_opacity_percentage, resolve_css_color,
     LengthToken,
@@ -64,6 +65,12 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// for item in {iterator}
 ///     ...
 /// ```
+/// A single loop root can use `key={item.id}` to keep generated identities stable
+/// across reorders. Leading `$: let` declarations are in scope for the key.
+/// Keys must display uniquely within the loop. On keyed custom components, the row
+/// wrapper owns classes, disabled styling, focus, and pointer and keyboard events.
+/// Explicit IDs, `bind:value`, `bind:checked`, `@input`, `@change`, children, and
+/// `bind:native` still target the component.
 ///
 /// ## Conditional classes
 /// `class:hidden={condition}` — applies one utility class when condition is true
@@ -84,6 +91,11 @@ static ELEM_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `bind:value` and `bind:checked` require custom component builder methods; they do not write back.
 /// Built-in input tags render containers rather than editable controls.
 /// `bind:disabled={condition}` — suppresses generated handlers and automatic Tab navigation, with disabled styling.
+/// `bind:native={|el| el.occlude()}` — transforms the completed GPUI builder, after its children.
+///
+/// ## Images
+/// `img`, `image`, and `svg` take a literal `src` naming an embedded GPUI asset.
+/// Use `alt` for the accessible label. SVG dimensions default to one rem each.
 ///
 /// ## State prefixes
 /// `hover:`, `focus:`, `active:`
@@ -1028,13 +1040,6 @@ struct EventHandler {
 }
 
 #[derive(Debug, Clone)]
-struct Binding {
-    origin: crepuscularity_core::ast::BindingOrigin,
-    prop: String,
-    value: String,
-}
-
-#[derive(Debug, Clone)]
 enum TextPart {
     Literal(String),
     Expr(String),
@@ -1100,15 +1105,7 @@ fn core_node_to_macro(node: &crepuscularity_core::ast::Node) -> Result<Node, Str
                     handler: eh.handler.clone(),
                 })
                 .collect(),
-            bindings: el
-                .bindings
-                .iter()
-                .map(|b| Binding {
-                    origin: b.origin,
-                    prop: b.prop.clone(),
-                    value: b.value.clone(),
-                })
-                .collect(),
+            bindings: el.bindings.clone(),
             children: el
                 .children
                 .iter()
@@ -1324,6 +1321,16 @@ fn generate_child_call(node: &Node) -> Result<TokenStream2, String> {
 }
 
 fn generate_element(element: &Element) -> Result<TokenStream2, String> {
+    generate_element_builder(element, false)
+}
+
+fn generated_id_call() -> TokenStream2 {
+    let generated_id = ELEM_ID_COUNTER.fetch_add(1, Ordering::Relaxed) as usize;
+    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
+    quote! { .id(::gpui::SharedString::from(format!("crepus-node-{}{}", #generated_id, #path))) }
+}
+
+fn generate_element_builder(element: &Element, keyed_row: bool) -> Result<TokenStream2, String> {
     for class in element.classes.iter().map(String::as_str).chain(
         element
             .conditional_classes
@@ -1342,7 +1349,8 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             binding.prop
         ));
     }
-    if !element.tag.chars().next().is_some_and(char::is_uppercase) {
+    let custom = element.tag.chars().next().is_some_and(char::is_uppercase);
+    if !custom {
         for binding in &element.bindings {
             if matches!(binding.prop.as_str(), "value" | "checked") {
                 return Err(format!(
@@ -1476,7 +1484,12 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             let #state_style = if #enabled { #state_style #style } else { #state_style };
         });
     }
+    let has_key_handlers = element
+        .event_handlers
+        .iter()
+        .any(|handler| matches!(handler.event.as_str(), "keydown" | "keyup"));
     let has_focus_style = state_styles.contains_key("focus");
+    let focus_from_style = has_focus_style && !has_key_handlers;
     let focus_enabled = syn::Ident::new("__crepus_focus_enabled", Span::mixed_site());
     let has_active_style = state_styles.contains_key("active");
     let base_shadow = syn::Ident::new("__crepus_base_shadow", Span::mixed_site());
@@ -1485,7 +1498,7 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         let method = syn::Ident::new(state, Span::call_site());
         let conditions = state_shadow_conditions.remove(state).unwrap_or_default();
         let composes = syn::Ident::new("__composes_shadows", Span::mixed_site());
-        let focus_update = (state == "focus").then(|| {
+        let focus_update = (focus_from_style && state == "focus").then(|| {
             quote! {
                 #focus_enabled.set(#state_style != ::gpui::StyleRefinement::default());
             }
@@ -1503,8 +1516,8 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
     let state_call = (!state_calls.is_empty()).then(|| {
         let builder = syn::Ident::new("__el", Span::mixed_site());
         let focus_setup =
-            has_focus_style.then(|| quote! { let #focus_enabled = ::std::cell::Cell::new(false); });
-        let focus_finish = has_focus_style.then(|| {
+            focus_from_style.then(|| quote! { let #focus_enabled = ::std::cell::Cell::new(false); });
+        let focus_finish = focus_from_style.then(|| {
             quote! {
                 .when(#enabled && #focus_enabled.get(), |#builder| #builder.focusable().tab_index(0))
             }
@@ -1528,18 +1541,37 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
         .map(generate_conditional_class)
         .collect::<Result<_, _>>()?;
 
-    let handler_calls: Vec<TokenStream2> = element
-        .event_handlers
-        .iter()
-        .map(generate_event_handler)
-        .collect::<Result<_, _>>()?;
+    let wrapped_row = keyed_row && custom;
+    let mut handler_calls = Vec::new();
+    let mut component_handlers = Vec::new();
+    for handler in &element.event_handlers {
+        let call = generate_event_handler(handler)?;
+        if wrapped_row && matches!(handler.event.as_str(), "input" | "change") {
+            component_handlers.push(call);
+        } else {
+            handler_calls.push(call);
+        }
+    }
 
-    let binding_calls: Vec<TokenStream2> = element
-        .bindings
-        .iter()
-        .filter(|binding| !matches!(binding.prop.as_str(), "id" | "disabled"))
-        .map(generate_binding)
-        .collect::<Result<_, _>>()?;
+    let image_child = matches!(element.tag.as_str(), "img" | "image" | "svg")
+        .then(|| generate_image_child(element))
+        .transpose()?;
+    let mut binding_calls = Vec::new();
+    let mut native_calls = Vec::new();
+    for binding in &element.bindings {
+        match binding.prop.as_str() {
+            "id" | "disabled" => continue,
+            "key" if keyed_row => continue,
+            "src" if image_child.is_some() => continue,
+            "alt" | "aria-label" if image_child.is_some() => {
+                let label: syn::Expr = syn::parse_str(&binding.value)
+                    .map_err(|error| format!("Invalid image label: {error}"))?;
+                binding_calls.push(quote! { .aria_label(#label) });
+            }
+            "native" => native_calls.push(generate_binding(binding)?),
+            _ => binding_calls.push(generate_binding(binding)?),
+        }
+    }
 
     let child_calls = generate_child_calls(&element.children)?;
 
@@ -1562,17 +1594,19 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             )
         });
 
-    let has_key_handlers = element
-        .event_handlers
-        .iter()
-        .any(|handler| matches!(handler.event.as_str(), "keydown" | "keyup"));
     let keyboard_focus_call =
         has_key_handlers.then(|| quote! { .when(#enabled, |el| el.focusable().tab_index(0)) });
-    let handler_calls = if disabled_binding.is_some() && !handler_calls.is_empty() {
-        let builder = syn::Ident::new("__el", Span::mixed_site());
-        quote! { .when(#enabled, |#builder| #builder #(#handler_calls)*) }
-    } else {
-        quote! { #(#handler_calls)* }
+    let with_handlers = |target: TokenStream2, calls: &[TokenStream2]| {
+        if disabled_binding.is_some() && !calls.is_empty() {
+            // A component may not implement FluentBuilder until after its bindings.
+            let builder = syn::Ident::new("__el", Span::mixed_site());
+            quote! {{
+                let #builder = #target;
+                if #enabled { #builder #(#calls)* } else { #builder }
+            }}
+        } else {
+            quote! { #target #(#calls)* }
+        }
     };
     let disabled_style = disabled_binding.map(|_| {
         quote! {
@@ -1581,22 +1615,22 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
     });
 
     // Interaction handlers, active styles, and scrolling require a stateful element.
+    let needs_id = keyed_row
+        || has_active_style
+        || has_focus_style
+        || has_scroll_style
+        || has_key_handlers
+        || image_child.is_some()
+        || element
+            .event_handlers
+            .iter()
+            .any(|h| matches!(h.event.as_str(), "click" | "hover"));
     let id_call = if let Some(id) = &element.id {
         quote! { .id(#id) }
     } else if let Some(binding) = element.bindings.iter().find(|binding| binding.prop == "id") {
         generate_binding(binding)?
-    } else if element
-        .event_handlers
-        .iter()
-        .any(|h| matches!(h.event.as_str(), "click" | "hover"))
-        || has_active_style
-        || has_focus_style
-        || has_key_handlers
-        || has_scroll_style
-    {
-        let generated_id = ELEM_ID_COUNTER.fetch_add(1, Ordering::Relaxed) as usize;
-        let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
-        quote! { .id(::gpui::SharedString::from(format!("crepus-node-{}{}", #generated_id, #path))) }
+    } else if !wrapped_row && needs_id {
+        generated_id_call()
     } else {
         quote! {}
     };
@@ -1654,20 +1688,34 @@ fn generate_element(element: &Element) -> Result<TokenStream2, String> {
             }
         });
 
-    Ok(quote! {{
-        #style_reset_helper
-        #disabled_setup
-        #(#class_values)*
-        #tag_expr
-        #id_call
+    let element = quote! { #tag_expr #id_call };
+    let styles = quote! {
         #keyboard_focus_call
         #(#class_methods)*
         #(#conditional_class_calls)*
         #state_call
-        #handler_calls
-        #(#binding_calls)*
-        #disabled_style
+    };
+    let content = quote! {
+        #image_child
         #(#child_calls)*
+        #(#native_calls)*
+    };
+    let builder = if wrapped_row {
+        // A custom builder need not implement InteractiveElement or accept GPUI IDs.
+        // Keep the generated tab stop and hitbox on the styled flex/grid item.
+        let row_id = generated_id_call();
+        let row = with_handlers(quote! { ::gpui::div() #row_id #styles }, &handler_calls);
+        let component = with_handlers(element, &component_handlers);
+        quote! { #row #disabled_style .child(#component #(#binding_calls)* #content) }
+    } else {
+        let element = with_handlers(quote! { #element #styles }, &handler_calls);
+        quote! { #element #(#binding_calls)* #disabled_style #content }
+    };
+    Ok(quote! {{
+        #style_reset_helper
+        #disabled_setup
+        #(#class_values)*
+        #builder
     }})
 }
 
@@ -1809,6 +1857,47 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
     let iterator: syn::Expr = syn::parse_str(&for_block.iterator)
         .map_err(|error| format!("Invalid for iterator `{}`: {error}", for_block.iterator))?;
 
+    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
+    let leading = for_block
+        .body
+        .iter()
+        .take_while(|node| matches!(node, Node::LetDecl(_)))
+        .count();
+    let (declarations, roots) = for_block.body.split_at(leading);
+    let end = roots
+        .iter()
+        .rposition(|node| !matches!(node, Node::LetDecl(_)))
+        .map_or(0, |index| index + 1);
+    let (roots, trailing) = roots.split_at(end);
+    if let [Node::Element(root)] = roots {
+        if let Some(binding) = root.bindings.iter().find(|binding| binding.prop == "key") {
+            let declarations = declarations
+                .iter()
+                .map(generate_node)
+                .collect::<Result<Vec<_>, _>>()?;
+            let trailing = trailing
+                .iter()
+                .map(generate_node)
+                .collect::<Result<Vec<_>, _>>()?;
+            let body = generate_element_builder(root, true)?;
+            let expr: syn::Expr = syn::parse_str(&binding.value)
+                .map_err(|error| format!("Invalid loop key `{}`: {error}", binding.value))?;
+            let key = syn::Ident::new("__crepus_loop_key", Span::mixed_site());
+            let row = syn::Ident::new("__crepus_row", Span::mixed_site());
+            // Prefix each key with its byte length so nested keys may contain separators.
+            return Ok(quote! {
+                .children((#iterator).map(|#pattern| {
+                    #(#declarations)*
+                    let #key = format!("{}", #expr);
+                    let #path = format!("{}/{}:{}", #path, #key.len(), #key);
+                    let #row = #body;
+                    #(#trailing)*
+                    #row
+                }))
+            });
+        }
+    }
+
     let body_expr = match for_block.body.len() {
         0 => quote! { ::gpui::div() },
         1 if !matches!(for_block.body[0], Node::LetDecl(_)) => generate_node(&for_block.body[0])?,
@@ -1818,9 +1907,8 @@ fn generate_for_child_call(for_block: &ForBlock) -> Result<TokenStream2, String>
         }
     };
 
-    let path = syn::Ident::new("__crepus_loop_path", Span::mixed_site());
     let index = syn::Ident::new("__crepus_loop_index", Span::mixed_site());
-    // shortcut: positional IDs follow iteration order; use explicit IDs when items reorder.
+    // Unkeyed rows retain positional identity.
     Ok(quote! {
         .children((#iterator).enumerate().map(|(#index, #pattern)| {
             let #path = format!("{}:{}", #path, #index);
@@ -1994,17 +2082,24 @@ fn key_conditions(handler: &EventHandler) -> Result<Vec<TokenStream2>, String> {
                 "arrowright" => "right",
                 key => key,
             };
-            let mut conditions = vec![quote! { __ev.keystroke.key == #key }];
+            let (mut control, mut platform, mut shift, mut alt) = (false, false, false, false);
             for modifier in &parts[..parts.len() - 1] {
-                conditions.push(match *modifier {
-                    "ctrl" => quote! { __ev.keystroke.modifiers.control },
-                    "cmd" => quote! { __ev.keystroke.modifiers.platform },
-                    "shift" => quote! { __ev.keystroke.modifiers.shift },
-                    "alt" | "opt" => quote! { __ev.keystroke.modifiers.alt },
+                match *modifier {
+                    "ctrl" | "control" => control = true,
+                    "cmd" | "command" | "meta" => platform = true,
+                    "shift" => shift = true,
+                    "alt" | "opt" => alt = true,
                     _ => return Err(format!("Unknown key modifier `{modifier}` in `{chord}`")),
-                });
+                }
             }
-            Ok(quote! { (#(#conditions)&&*) })
+            Ok(quote! {
+                (__ev.keystroke.key == #key
+                    && __ev.keystroke.modifiers.control == #control
+                    && __ev.keystroke.modifiers.platform == #platform
+                    && __ev.keystroke.modifiers.shift == #shift
+                    && __ev.keystroke.modifiers.alt == #alt
+                    && !__ev.keystroke.modifiers.function)
+            })
         })
         .collect()
 }
@@ -2179,8 +2274,22 @@ fn generate_binding(binding: &Binding) -> Result<TokenStream2, String> {
         "id" => Ok(quote! { .id(#value) }),
         "value" => Ok(quote! { .value(#value) }),
         "checked" => Ok(quote! { .checked(#value) }),
+        "native" => Ok(quote! { .map(#value) }),
         _ => Ok(quote! {}),
     }
+}
+
+fn generate_image_child(element: &Element) -> Result<TokenStream2, String> {
+    let src = crepuscularity_core::eval::embedded_image_src(&element.bindings)?;
+    let svg = element.tag == "svg";
+    Ok(quote! {
+        .role(::gpui::accesskit::Role::Image)
+        .map(|wrapper| {
+            ::crepuscularity_gpui::crepuscularity_runtime::renderer::with_embedded_image(
+                wrapper, #src.into(), #svg,
+            )
+        })
+    })
 }
 
 fn element_tag_to_tokens(tag: &str) -> TokenStream2 {
@@ -2191,7 +2300,7 @@ fn element_tag_to_tokens(tag: &str) -> TokenStream2 {
         | "small" => quote! { ::gpui::div() },
         "button" => quote! { ::gpui::div().cursor_pointer() },
         "input" => quote! { ::gpui::div() },
-        "img" | "image" => quote! { ::gpui::div() },
+        "img" | "image" | "svg" => quote! { ::gpui::div() },
         _ => {
             if tag
                 .chars()
@@ -3437,8 +3546,30 @@ mod attribute_binding_tests {
     use super::*;
 
     #[test]
+    fn image_sources_must_be_static_embedded_asset_names() {
+        for source in [
+            "img",
+            r#"svg src={icon}"#,
+            r#"img path="logo.png""#,
+            r#"img src="logo.png" path="other.png""#,
+            r#"image href="https://example.com/photo.png""#,
+            r#"img src="data:image/png;base64,AA""#,
+            r#"img src="/tmp/photo.png""#,
+            r#"img src="icons/../photo.png""#,
+            r#"svg src="icons\logo.svg""#,
+            r#"svg src="//example.com/logo.svg""#,
+        ] {
+            let nodes = crepuscularity_core::parse_template(source).unwrap();
+            let error = generate_node(&core_node_to_macro(&nodes[0]).unwrap()).unwrap_err();
+            assert!(error.contains("`src`"), "{source}: {error}");
+        }
+    }
+
+    #[test]
     fn html_attribute_origin_survives_conversion_and_is_rejected_before_gpui_controls() {
-        for prop in ["id", "disabled", "value", "checked", "interval", "onclick"] {
+        for prop in [
+            "id", "disabled", "value", "checked", "interval", "onclick", "native",
+        ] {
             let mut nodes = crepuscularity_core::parse_template("input").unwrap();
             let crepuscularity_core::ast::Node::Element(element) = &mut nodes[0] else {
                 panic!("expected element")
