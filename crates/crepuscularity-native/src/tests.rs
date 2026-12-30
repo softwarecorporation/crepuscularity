@@ -317,7 +317,10 @@ fn codegen_swiftui_emits_standalone_view_source() {
     assert!(!source.contains("knownActions"));
     assert!(source.contains("public struct HelloScreen: View"));
     assert!(source.contains("VStack(alignment: .leading, spacing: 16.0)"));
-    assert!(source.contains(".onTapGesture { CrepusActions.dismissKeyboard() }"));
+    // A tap recognizer on the root view consumes List row actions on iOS.
+    assert!(source.contains(
+        ".background {\n            Color.clear.contentShape(Rectangle())\n                .onTapGesture { CrepusActions.dismissKeyboard() }"
+    ));
     assert!(source.contains("Text(\"Hello Ada\")"));
     assert!(source.contains(".fontWeight(.bold)"));
     assert!(source.contains("Color(red:"));
