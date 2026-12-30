@@ -1,6 +1,184 @@
 use crepuscularity_gpui::view;
 use gpui::{prelude::*, Context, KeyDownEvent, SharedString, Window};
 
+#[gpui::test]
+fn compiled_and_runtime_images_use_embedded_assets_and_respect_constraints(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{px, size, AvailableSpace, Resource};
+
+    struct Assets(Vec<Resource>);
+    impl gpui::ImageCache for Assets {
+        fn load(
+            &mut self,
+            resource: &Resource,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> Option<Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+            self.0.push(resource.clone());
+            // Observe the request without reading files or starting a loader.
+            Some(Err(gpui::ImageCacheError::Asset(
+                "not bundled in test".into(),
+            )))
+        }
+    }
+
+    let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+    cx.add_empty_window()
+        .draw(Default::default(), space, |window, app| {
+            let assets = app.new(|_| Assets(Vec::new()));
+            let runtime =
+                |source| render_nodes(&parse_template(source).unwrap(), &TemplateContext::new());
+            let rem = window.rem_size();
+            let cases = [
+                (
+                    view!(r#"img src="logos/view.png" alt="Logo" w-[22px] h-[16px]"#)
+                        .into_any_element(),
+                    size(px(22.), px(16.)),
+                ),
+                (
+                    runtime(
+                        r#"image #photo href="logos/runtime.png" alt="Logo" w-[26px] h-[18px]"#,
+                    ),
+                    size(px(26.), px(18.)),
+                ),
+                (
+                    view!(r#"svg src="icons/view.svg" alt="Logo" w-[32px] max-w-[24px]"#)
+                        .into_any_element(),
+                    size(px(24.), rem),
+                ),
+                (
+                    runtime(
+                        r#"svg #icon src="icons/runtime.svg" alt="Logo" h-[10px] min-h-[20px]"#,
+                    ),
+                    size(rem, px(20.)),
+                ),
+            ];
+            window.with_image_cache(Some(assets.clone().into()), |window| {
+                for (mut element, expected) in cases {
+                    let wrapper = element.downcast_mut::<gpui::Stateful<gpui::Div>>().unwrap();
+                    let mut node = gpui::accesskit::Node::new(wrapper.a11y_role().unwrap());
+                    wrapper.write_a11y_info(&mut node);
+                    assert_eq!(node.role(), gpui::accesskit::Role::Image);
+                    assert_eq!(node.label(), Some("Logo"));
+                    assert_eq!(element.layout_as_root(space, window, app), expected);
+                }
+            });
+            assert_eq!(
+                assets.read(app).0,
+                [
+                    Resource::Embedded("logos/view.png".into()),
+                    Resource::Embedded("logos/runtime.png".into())
+                ]
+            );
+            gpui::div()
+        });
+}
+
+fn measure_children(
+    window: &mut gpui::VisualTestContext,
+    size: gpui::Size<gpui::Pixels>,
+    parent: gpui::Div,
+) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    use std::{cell::Cell, rc::Rc};
+
+    // Stateful children ask for their owning view during prepaint. A bare div
+    // passed to VisualTestContext::draw has no current view.
+    struct Layout(gpui::Div);
+    impl gpui::Render for Layout {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            std::mem::replace(&mut self.0, gpui::div())
+        }
+    }
+
+    let bounds = Rc::new(Cell::new(Vec::new()));
+    let observed = bounds.clone();
+    let parent = parent.on_children_prepainted(move |children, _, _| observed.set(children));
+    window.draw(Default::default(), size, |_, app| {
+        app.new(|_| Layout(parent)).into_element()
+    });
+    bounds.take()
+}
+
+#[gpui::test]
+fn relative_image_sizes_resolve_against_the_parent(cx: &mut gpui::TestAppContext) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{px, size};
+
+    let window = cx.add_empty_window();
+    let runtime = |source| render_nodes(&parse_template(source).unwrap(), &TemplateContext::new());
+    for image in [
+        view!(r#"svg src="icon.svg" size-full max-w-[75%]"#).into_any_element(),
+        runtime(r#"svg src="icon.svg" size-full max-w-[75%]"#),
+        view!(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#).into_any_element(),
+        runtime(r#"img src="icon.png" w-[75%] h-[50%] min-h-full"#),
+    ] {
+        let parent = gpui::div().w(px(200.)).h(px(100.)).child(image);
+        let bounds = measure_children(window, size(px(200.), px(100.)), parent);
+        assert_eq!(bounds[0].size, size(px(150.), px(100.)));
+    }
+}
+
+#[gpui::test]
+fn raster_children_follow_hover_and_native_resizing(cx: &mut gpui::TestAppContext) {
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{point, px, size};
+    use std::sync::Arc;
+
+    struct Decoded(Arc<gpui::RenderImage>);
+    impl gpui::ImageCache for Decoded {
+        fn load(
+            &mut self,
+            _: &gpui::Resource,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+            Some(Ok(self.0.clone()))
+        }
+    }
+
+    struct Photos(gpui::Entity<Decoded>);
+    impl gpui::Render for Photos {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let runtime = parse_template(
+                r#"img src="hover.pgm" w-[100px] h-[50px] hover:w-[200px] hover:h-[100px]"#,
+            )
+            .unwrap();
+            gpui::div()
+                .image_cache(self.0.clone())
+                .child(render_nodes(&runtime, &TemplateContext::new()))
+                .child(view!(
+                    r#"img src="native.pgm" w-[80px] h-[40px] bind:native={|el| el.w(px(160.)).h(px(80.))}"#
+                ))
+        }
+    }
+
+    let (_, cx) = cx.add_window_view(|_, app| {
+        let mut pixels = b"P5\n40 20\n255\n".to_vec();
+        pixels.resize(pixels.len() + 40 * 20, 0);
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Pnm, pixels)
+            .to_image_data(app.svg_renderer())
+            .unwrap();
+        Photos(app.new(|_| Decoded(image)))
+    });
+    for (x, width) in [(250., 100.), (10., 200.), (250., 100.)] {
+        cx.simulate_mouse_move(point(px(x), px(10.)), None, Default::default());
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:hover.pgm").unwrap().size,
+            size(px(width), px(width / 2.))
+        );
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:native.pgm").unwrap().size,
+            size(px(160.), px(80.))
+        );
+    }
+}
+
 #[test]
 fn generated_lengths_reject_negative_sizes_and_preserve_signed_offsets() {
     let mut actual = view! {r#"div w-[20px] w-[-2px] h-[30px] h-[-25%] p-2 p-[-1rem] p-auto gap-2 gap-[-3px] gap-auto text-[14px] text-[-1px] text-[50%] m-[-4px] top-[-3px]"#};
@@ -759,6 +937,180 @@ fn child_declarations_work_in_conditionals_and_loop_bodies() {
 }
 
 #[test]
+fn keyed_loop_ids_follow_reorders_with_declarations_around_the_row() {
+    fn ids(items: [u8; 2]) -> Vec<gpui::ElementId> {
+        let mut ids = Vec::new();
+        let mut seen = Vec::new();
+        let mut record = |item| {
+            seen.push(item);
+            item
+        };
+        let _ = view! {r#"div
+  for item in items.into_iter()
+    $: let value = record(item)
+    $: let row_key = value + 1
+    button key={row_key} focus:bg-red-500 bind:native={|el| { record(value + 10); ids.push(gpui::Element::id(&el).unwrap()); el }}
+    $: let _after = record(value + 20)
+"#};
+        let [a, b] = items;
+        assert_eq!(seen, [a, a + 10, a + 20, b, b + 10, b + 20]);
+        ids
+    }
+
+    let mut before = ids([1, 2]);
+    assert_ne!(before[0], before[1]);
+    before.reverse();
+    assert_eq!(ids([2, 1]), before);
+}
+
+#[gpui::test]
+fn keyed_custom_rows_keep_flex_and_grid_layout_without_id_methods(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size, Bounds};
+
+    struct Card;
+    impl Card {
+        fn new() -> Self {
+            Self
+        }
+
+        fn value(self, side: f32) -> gpui::Div {
+            gpui::div().size(px(side))
+        }
+    }
+
+    let window = cx.add_empty_window();
+    let mut measure = |parent| measure_children(window, size(px(120.), px(40.)), parent);
+
+    let flex = measure(view! {r#"div flex flex-row w-[120px] h-[40px]
+  for item in [5.0, 10.0].into_iter()
+    Card flex-1 key={item} h-[20px] class:self-center={true} bind:value={item}
+"#});
+    assert_eq!(
+        flex,
+        [
+            Bounds::new(point(px(0.), px(10.)), size(px(60.), px(20.))),
+            Bounds::new(point(px(60.), px(10.)), size(px(60.), px(20.))),
+        ]
+    );
+
+    let placement = "col-span-2";
+    let grid = measure(view! {r#"div grid grid-cols-3 w-[120px] h-[40px]
+  for item in std::iter::once(5.0)
+    Card key={item} class={placement} bind:value={item}
+"#});
+    assert_eq!(grid[0].size.width, px(80.));
+}
+
+// This builder accepts only its own ID type and becomes a GPUI element at `value`.
+struct RowField(&'static str);
+
+impl RowField {
+    fn new() -> Self {
+        Self("field")
+    }
+
+    fn id(self, name: &'static str) -> Self {
+        Self(name)
+    }
+
+    fn on_input(self, _: impl Fn(&(), &mut Window, &mut gpui::App) + 'static) -> Self {
+        self
+    }
+
+    fn value(self, item: usize) -> gpui::Stateful<gpui::Div> {
+        gpui::div().size(gpui::px(10.)).id((self.0, item))
+    }
+}
+
+#[gpui::test]
+fn keyed_custom_rows_share_one_tab_stop_and_the_styled_hitbox(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+
+    #[derive(Default)]
+    struct Fields {
+        clicks: usize,
+        activations: usize,
+    }
+    impl Fields {
+        fn click(&mut self, _: &gpui::ClickEvent, _: &mut Window, _: &mut Context<Self>) {
+            self.clicks += 1;
+        }
+        fn activate(&mut self, _: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+            self.activations += 1;
+        }
+    }
+    impl gpui::Render for Fields {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            view! {r#"div flex flex-col
+  for item in [1usize, 2].into_iter()
+    RowField key={item} w-[40px] h-[40px] focus:w-[100px] focus:bg-red-500 bind:value={item} bind:disabled={item == 2} @click=click @keydown|enter=activate
+"#}
+        }
+    }
+
+    let (fields, cx) = cx.add_window_view(|_, _| Fields::default());
+    let focus = cx.update(|window, app| {
+        window.focus_next(app);
+        window.draw(app).clear(app);
+        window.focused(app).unwrap()
+    });
+    cx.simulate_keystrokes("x enter");
+    assert_eq!(cx.update(|_, app| fields.read(app).activations), 1);
+
+    // The first point exists only in the focused row, the second is on its 10px child.
+    for (count, x) in [(1, 90.), (2, 5.)] {
+        cx.simulate_click(point(px(x), px(5.)), Default::default());
+        assert_eq!(cx.update(|_, app| fields.read(app).clicks), count);
+        assert_eq!(cx.update(|window, app| window.focused(app).unwrap()), focus);
+    }
+    cx.update(|window, app| window.focus_next(app));
+    assert_eq!(cx.update(|window, app| window.focused(app).unwrap()), focus);
+    cx.simulate_click(point(px(5.), px(45.)), Default::default());
+    assert_eq!(cx.update(|_, app| fields.read(app).clicks), 2);
+}
+
+#[test]
+fn keyed_custom_rows_disable_only_the_wrapper_and_keep_component_bindings() {
+    // Inspect the styled rows before GPUI erases their types in a parent div.
+    struct Rows;
+    impl Rows {
+        fn new() -> Self {
+            Self
+        }
+        fn children<T>(self, rows: impl IntoIterator<Item = T>) -> Vec<T> {
+            rows.into_iter().collect()
+        }
+    }
+
+    let mut checks = 0;
+    let mut callbacks = Vec::new();
+    let mut fields = Vec::new();
+    let mut rows = view! {r#"Rows
+  for item in [1usize, 2].into_iter()
+    RowField key={item} bg-red-500 opacity-100 cursor-pointer bind:disabled={{ checks += 1; item == 2 }} bind:id={"custom"} bind:value={item}
+      @input={{ callbacks.push(("input", item)); |_, _, _| {} }}
+      @change={{ callbacks.push(("change", item)); |_, _, _| {} }}
+      bind:native={|mut el| { fields.push((gpui::Element::id(&el).unwrap(), el.style().opacity)); el }}
+"#};
+    assert_eq!(checks, 2);
+    assert_eq!(callbacks, [("input", 1), ("change", 1)]);
+    assert_eq!(
+        fields,
+        [1usize, 2].map(|item| (gpui::ElementId::from(("custom", item)), None))
+    );
+    let enabled = rows[0].style();
+    assert_eq!(enabled.opacity, Some(1.0));
+    assert_eq!(enabled.mouse_cursor, Some(gpui::CursorStyle::PointingHand));
+    let disabled = rows[1].style();
+    assert!(disabled.background.is_some());
+    assert_eq!(disabled.opacity, Some(0.5));
+    assert_eq!(
+        disabled.mouse_cursor,
+        Some(gpui::CursorStyle::OperationNotAllowed)
+    );
+}
+
+#[test]
 fn declaration_only_branches_compile_and_conditions_run_once() {
     let mut checks = 0;
     let mut seen = Vec::new();
@@ -947,6 +1299,86 @@ fn generated_focus_styles_navigate_and_skip_disabled_conditions(cx: &mut gpui::T
 
 #[cfg(target_os = "macos")]
 static METAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a Metal device"]
+fn compiled_and_runtime_svgs_paint_inherited_and_hover_colors() {
+    let _guard = METAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use crepuscularity_core::{parse_template, TemplateContext};
+    use crepuscularity_runtime::render_nodes;
+    use gpui::{point, px, size, AppContext, InputEvent};
+    use std::borrow::Cow;
+
+    struct Icons;
+    impl gpui::AssetSource for Icons {
+        fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+            let square = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>"#;
+            Ok((path == "icon.svg").then_some(Cow::Borrowed(square.as_slice())))
+        }
+        fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+            Ok(vec!["icon.svg".into()])
+        }
+    }
+
+    struct IconsView;
+    impl gpui::Render for IconsView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let runtime = parse_template(
+                r#"svg src="icon.svg" size-full text-[#ff0000] hover:text-[#0000ff]"#,
+            )
+            .unwrap();
+            gpui::div()
+                .flex()
+                .bg(gpui::white())
+                .text_color(gpui::rgb(0x00ff00))
+                .child(gpui::div().size(px(40.)).child(view!(
+                    r#"svg src="icon.svg" size-full hover:text-[#0000ff]"#
+                )))
+                .child(
+                    gpui::div()
+                        .size(px(40.))
+                        .child(render_nodes(&runtime, &TemplateContext::new())),
+                )
+        }
+    }
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        std::sync::Arc::new(Icons),
+        gpui_platform::current_headless_renderer,
+    );
+    let window = cx
+        .open_window(size(px(100.), px(60.)), |_, app| app.new(|_| IconsView))
+        .unwrap()
+        .into();
+    let green = [0, 255, 0, 255];
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (x, expected) in [
+        (90., [green, red]),
+        (20., [blue, red]),
+        (60., [green, blue]),
+    ] {
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(
+                gpui::MouseMoveEvent {
+                    position: point(px(x), px(20.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                app,
+            );
+            window.draw(app).clear(app);
+        })
+        .unwrap();
+        let image = cx.capture_screenshot(window).unwrap();
+        let scale = image.width() / 100;
+        assert_eq!(
+            [35, 75].map(|x| image.get_pixel(x * scale, 35 * scale).0),
+            expected
+        );
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -1759,7 +2191,7 @@ fn keyboard_handlers_receive_filtered_events_without_focus_classes(cx: &mut gpui
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let hits = self.0.clone();
             let release_hits = self.0.clone();
-            view! {r#"div w-[100px] h-[40px] @keydown|ctrl+s={move |_, _, _| { hits.fetch_add(1, Ordering::SeqCst); }} @keyup|ctrl+s={move |_, _, _| { release_hits.fetch_add(10, Ordering::SeqCst); }}"#}
+            view! {r#"div w-[100px] h-[40px] @keydown|ctrl+s={move |_, _, _| { hits.fetch_add(1, Ordering::SeqCst); }} @keyup|control+s={move |_, _, _| { release_hits.fetch_add(10, Ordering::SeqCst); }}"#}
         }
     }
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1767,9 +2199,10 @@ fn keyboard_handlers_receive_filtered_events_without_focus_classes(cx: &mut gpui
     let (_, cx) = cx.add_window_view(move |_, _| KeyProbe(probe_hits));
     cx.update(|window, app| window.focus_next(app));
     assert!(cx.update(|window, app| window.focused(app).is_some()));
-    cx.simulate_keystrokes("ctrl-s ctrl-x s ctrl-s");
+    let keys = "ctrl-s ctrl-x s ctrl-shift-s ctrl-alt-s ctrl-cmd-s ctrl-fn-s ctrl-s";
+    cx.simulate_keystrokes(keys);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
-    for key in ["ctrl-x", "s", "ctrl-s", "ctrl-s"] {
+    for key in keys.split_whitespace() {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });

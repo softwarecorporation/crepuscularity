@@ -833,6 +833,36 @@ pub fn eval_literal(expr: &str) -> Option<TemplateValue> {
     }
 }
 
+/// Resolve a single literal image `src` for backends that only accept embedded assets.
+/// Asset names are relative slash-separated keys, never URLs or filesystem paths.
+pub fn embedded_image_src(bindings: &[crate::ast::Binding]) -> Result<String, &'static str> {
+    let mut sources = bindings
+        .iter()
+        .filter(|b| b.matches_prop("src") || b.matches_prop("path"));
+    let source = sources
+        .next()
+        .ok_or("Embedded images require a literal `src`")?;
+    if source.prop != "src"
+        || source.origin == crate::ast::BindingOrigin::Attribute
+        || sources.next().is_some()
+    {
+        return Err("Use a single embedded image `src`, not a filesystem `path`");
+    }
+    let Some(TemplateValue::Str(path)) = eval_literal(&source.value) else {
+        return Err("Embedded image `src` must be a string literal");
+    };
+    if path.split('/').any(|part| {
+        matches!(part, "" | "." | "..")
+            || part.trim() != part
+            || !part
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '+' | ' '))
+    }) {
+        return Err("Embedded image `src` must be a relative asset name such as `icons/save.svg`");
+    }
+    Ok(path)
+}
+
 /// Check DSL expression syntax without reading variables or evaluating operations.
 pub fn validate_expr(expr: &str) -> Result<(), CrepusError> {
     let expr = expr.trim();

@@ -543,6 +543,14 @@ fn render_element(
         }
     }
 
+    if matches!(el.tag.as_str(), "img" | "image" | "svg") {
+        let src = match crepuscularity_core::eval::embedded_image_src(&el.bindings) {
+            Ok(src) => src,
+            Err(error) => return render_error(error),
+        };
+        d = with_embedded_image(d, src.into(), el.tag == "svg");
+    }
+
     // Render children
     d = d.children(render_siblings_with_ctx(
         &el.children,
@@ -553,6 +561,53 @@ fn render_element(
     ));
 
     finish_element_bound(d, el, ctx, path, &bindings)
+}
+
+// The wrapper owns events, semantics and parent-relative dimensions in both renderers.
+#[doc(hidden)]
+pub fn with_embedded_image<W: Styled + ParentElement>(
+    mut wrapper: W,
+    src: SharedString,
+    svg: bool,
+) -> W {
+    let size = &mut wrapper.style().size;
+    if svg {
+        // CE has no intrinsic SVG size. Paint its mask after GPUI resolves inherited
+        // and interaction colors, rather than freezing the initial wrapper color.
+        size.width.get_or_insert(gpui::rems(1.0).into());
+        size.height.get_or_insert(gpui::rems(1.0).into());
+        let image = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let color = window.text_style().color;
+                if let Err(error) =
+                    window.paint_svg(bounds, src, None, Default::default(), color, cx)
+                {
+                    eprintln!("Failed to paint embedded SVG: {error}");
+                }
+            },
+        );
+        wrapper.child(image.size_full())
+    } else {
+        // Leave unsized axes intrinsic so GPUI can measure the raster asset.
+        let source = gpui::ImageSource::Resource(gpui::Resource::Embedded(src.clone()));
+        let mut image = gpui::img(source)
+            .id("image")
+            .debug_selector(|| format!("crepus-raster:{src}"));
+        // GPUI uses an absolute dimension to derive the other axis. A fraction
+        // already sizes the wrapper, so the child must not apply it twice.
+        let child_axis = |axis| match axis {
+            Some(gpui::Length::Definite(gpui::DefiniteLength::Fraction(_))) => {
+                Some(gpui::relative(1.).into())
+            }
+            _ => axis,
+        };
+        image.style().size.width = child_axis(size.width);
+        image.style().size.height = child_axis(size.height);
+        // Use those dimensions for intrinsic measurement only. Once the wrapper
+        // resolves, its content box can grow or shrink under hover or bind:native.
+        wrapper.child(image.min_w_full().min_h_full().max_w_full().max_h_full())
+    }
 }
 
 fn element_id(el: &Element, ctx: &TemplateContext) -> Option<SharedString> {
@@ -599,6 +654,8 @@ fn finish_element_bound(
         let mut d = d.id(id.clone()).active(|_| active);
         if el.tag == "button" {
             d = d.role(gpui::accesskit::Role::Button);
+        } else if matches!(el.tag.as_str(), "img" | "image" | "svg") {
+            d = d.role(gpui::accesskit::Role::Image);
         }
         d = match crate::runtime_element::apply_bindings(d, el, ctx) {
             Ok(d) => d,
@@ -1135,6 +1192,74 @@ fn render_named_component(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_single_raster_dimension_preserves_the_image_ratio(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size, AppContext, AvailableSpace};
+
+        struct Decoded(Arc<gpui::RenderImage>);
+        impl gpui::ImageCache for Decoded {
+            fn load(
+                &mut self,
+                _: &gpui::Resource,
+                _: &mut gpui::Window,
+                _: &mut gpui::App,
+            ) -> Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
+                Some(Ok(self.0.clone()))
+            }
+        }
+
+        let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        cx.add_empty_window()
+            .draw(Default::default(), space, |window, app| {
+                let mut bytes = b"P5\n200 100\n255\n".to_vec();
+                bytes.resize(bytes.len() + 200 * 100, 0);
+                let image = gpui::Image::from_bytes(gpui::ImageFormat::Pnm, bytes)
+                    .to_image_data(app.svg_renderer())
+                    .unwrap();
+                let assets = app.new(|_| Decoded(image));
+                window.with_image_cache(Some(assets.into()), |window| {
+                    for (classes, expected) in [
+                        ("", size(px(200.), px(100.))),
+                        ("w-[100px]", size(px(100.), px(50.))),
+                        ("h-[30px]", size(px(60.), px(30.))),
+                    ] {
+                        let source = format!(r#"img src="photo.pgm" {classes}"#);
+                        let nodes = crepuscularity_core::parse_template(&source).unwrap();
+                        let mut element = render_nodes(&nodes, &TemplateContext::new());
+                        assert_eq!(
+                            element.layout_as_root(space, window, app),
+                            expected,
+                            "{source}"
+                        );
+                    }
+                });
+                div()
+            });
+    }
+
+    #[test]
+    fn runtime_images_report_non_embedded_sources_without_evaluating_them() {
+        let mut ctx = TemplateContext::new();
+        ctx.set("icon", "icons/save.svg");
+        let mut expected = div().text_color(rgb(0xff4444));
+        for source in [
+            "img",
+            "svg src={icon}",
+            r#"image src="https://example.com/logo.png""#,
+            r#"img path="logo.png""#,
+            r#"img src="../logo.png""#,
+        ] {
+            let nodes = crepuscularity_core::parse_template(source).unwrap();
+            let mut rendered = render_nodes(&nodes, &ctx);
+            let diagnostic = rendered.downcast_mut::<gpui::Div>().unwrap();
+            assert_eq!(
+                diagnostic.style().text.color,
+                expected.style().text.color,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn runtime_events_are_reported_instead_of_silently_discarded() {
