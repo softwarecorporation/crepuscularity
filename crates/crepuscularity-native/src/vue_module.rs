@@ -1,6 +1,7 @@
 //! Isolated bounded authored Vue setup prototype; template parsing stays in core.
 use crate::{MoonshineModule, MoonshineModuleTarget};
 use crepuscularity_core::ast::{Node, TextPart};
+use indexmap::IndexMap;
 use oxc_allocator::Allocator;
 use oxc_ast::{ast::*, AstKind};
 use oxc_ast_visit::{walk, Visit};
@@ -2644,7 +2645,7 @@ fn emit(
                 }
             }
             let component = element.tag.chars().next().is_some_and(char::is_uppercase);
-            let mut component_events: Vec<(String, Vec<String>)> = Vec::new();
+            let mut component_events: IndexMap<String, Vec<String>> = IndexMap::new();
             let mut model_listeners = component_models
                 .into_iter()
                 .map(|(name, read, write, modifiers)| {
@@ -2709,28 +2710,17 @@ fn emit(
                             "native Vue component event listener collides with a bound prop".into(),
                         );
                     }
-                    if event.model_before_listener != Some(false) {
-                        if let Some(index) =
-                            model_listeners.iter().position(|(key, _)| key == &name)
-                        {
-                            let (_, listener) = model_listeners.remove(index);
-                            if let Some((_, callbacks)) =
-                                component_events.iter_mut().find(|(key, _)| key == &name)
-                            {
-                                callbacks.push(listener);
-                            } else {
-                                component_events.push((name.clone(), vec![listener]));
-                            }
-                        }
-                    }
-                    let value = event.handler.trim().to_owned();
-                    if let Some((_, callbacks)) =
-                        component_events.iter_mut().find(|(key, _)| key == &name)
-                    {
-                        callbacks.push(value);
+                    let model = if event.model_before_listener != Some(false) {
+                        model_listeners
+                            .iter()
+                            .position(|(key, _)| key == &name)
+                            .map(|index| model_listeners.remove(index).1)
                     } else {
-                        component_events.push((name, vec![value]));
-                    }
+                        None
+                    };
+                    let callbacks = component_events.entry(name).or_default();
+                    callbacks.extend(model);
+                    callbacks.push(event.handler.trim().to_owned());
                     continue;
                 }
                 if !event.modifiers.is_empty() {
@@ -2751,13 +2741,7 @@ fn emit(
                 ));
             }
             for (name, listener) in model_listeners {
-                if let Some((_, callbacks)) =
-                    component_events.iter_mut().find(|(key, _)| key == &name)
-                {
-                    callbacks.push(listener);
-                } else {
-                    component_events.push((name, vec![listener]));
-                }
+                component_events.entry(name).or_default().push(listener);
             }
             for (key, callbacks) in component_events {
                 let value = if callbacks.len() == 1 {

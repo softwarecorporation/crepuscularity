@@ -26,7 +26,7 @@ function fire(){emit('change',1,props.id)}
 fn component_events_keep_dom_once_and_fuse_ssr_in_source_order() {
     let source = r#"<script setup lang="ts">import Child from './Child.vue';
 const props=defineProps<{}>();function first(){}function second(){}function kebab(){}</script>
-<template><Child @change="first" @change.once="second" @item-change="kebab"/></template>"#;
+<template><Child @change="first" @item-change="kebab" @change.once="second"/></template>"#;
     let child = |_: &Path, _: &str| {
         Ok(VueTypeModule {path: "Child.vue".into(), source: "<script setup lang=\"ts\">const props=defineProps<{}>();const emit=defineEmits<{change:[];'item-change':[]}>();</script><template><p>child</p></template>".into()})
     };
@@ -38,8 +38,9 @@ const props=defineProps<{}>();function first(){}function second(){}function keba
     )
     .unwrap()
     .source;
-    assert!(dom.contains("onChangeOnce"));
-    assert!(dom.contains("onItemChange"));
+    let item = dom.find("onItemChange").unwrap();
+    assert!(dom.find("onChange").unwrap() < item);
+    assert!(item < dom.find("onChangeOnce").unwrap());
     let ssr = compile_moonshine_vue_with_resolver(
         source,
         Path::new("Parent.vue"),
@@ -49,7 +50,7 @@ const props=defineProps<{}>();function first(){}function second(){}function keba
     .unwrap()
     .source;
     assert!(!ssr.contains("onChangeOnce"));
-    assert!(ssr.contains("[first, second]"));
+    assert!(ssr.find("[first, second]").unwrap() < ssr.find("onItemChange").unwrap());
 }
 
 #[test]
