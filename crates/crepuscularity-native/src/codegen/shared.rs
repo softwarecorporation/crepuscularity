@@ -197,9 +197,14 @@ impl LangSyntax {
         &self,
         content: &str,
         bind: Option<&str>,
+        style: Option<&crate::ir::ViewStyle>,
         scopes: &[ScopeBinding],
     ) -> String {
         if let Some(bind) = bind {
+            let scopes = style
+                .and_then(|style| style.text_scope_depth)
+                .and_then(|depth| scopes.get(..depth))
+                .unwrap_or(scopes);
             if let Some(parts) = crepuscularity_core::text_binding::decode_text_binding(bind) {
                 let parts: Vec<_> = parts
                     .into_iter()

@@ -17,6 +17,7 @@ export type LabelPart =
   | { kind: "expr"; value: string };
 
 export interface ViewStyle {
+  textScopeDepth?: number;
   htmlTag?: string;
   htmlDisplayContents?: boolean;
   htmlFor?: string;

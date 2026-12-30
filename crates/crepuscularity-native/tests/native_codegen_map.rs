@@ -126,7 +126,7 @@ fn a_section_shows_its_header_as_a_title() {
 }
 
 #[test]
-fn forwarded_section_headers_keep_their_row_when_an_include_shadows_it() {
+fn forwarded_headers_and_button_text_keep_their_row_when_an_include_shadows_it() {
     let files = std::collections::HashMap::from([
         (
             "main.crepus".into(),
@@ -146,6 +146,12 @@ fn forwarded_section_headers_keep_their_row_when_an_include_shadows_it() {
                 "    section header={outer.title}\n",
                 "    section header={row.subtitle}\n",
                 "    section header={owner.name}\n",
+                "  button @click=\"choose\"\n",
+                "    {outer.label}\n",
+                "    {row.tag}\n",
+                "    {owner.caption}\n",
+                "    span font-bold \"{outer.detail}\"\n",
+                "    span \"Choose\"\n",
                 "  slot",
             )
             .into(),
@@ -160,10 +166,21 @@ fn forwarded_section_headers_keep_their_row_when_an_include_shadows_it() {
         (NativeCodegenTarget::Compose, " = "),
     ] {
         let source = generate_native_source(&ir, target, "Screen");
-        for (field, suffix) in [("title", ""), ("description", ""), ("subtitle", "__depth1")] {
+        for (field, suffix) in [
+            ("title", ""),
+            ("description", ""),
+            ("subtitle", "__depth1"),
+            ("label", ""),
+            ("detail", ""),
+            ("tag", "__depth1"),
+        ] {
             let read = format!("text(\"row.{field}\", scopeName{sep}\"row\", scope{sep}`__crepusItem_726f77{suffix}`)");
             assert!(source.contains(&read), "{target:?} lacks {read}:\n{source}");
         }
+        assert!(
+            source.contains("text(\"row.caption\")"),
+            "{target:?}:\n{source}"
+        );
         assert!(
             source.contains("text(\"row.name\")"),
             "{target:?}:\n{source}"
@@ -231,6 +248,38 @@ fn a_button_shows_its_content_and_a_tap_names_the_item() {
             "Text(\"Tag\")",
         ],
     );
+}
+
+#[test]
+fn structured_buttons_snapshot_computed_text_but_keep_object_fields_live() {
+    let mut ctx = TemplateContext::new();
+    ctx.set("name", "Ada");
+    let mut user = TemplateContext::new();
+    user.set("upper", "Live field");
+    ctx.set("user", crepuscularity_core::TemplateValue::Scope(user));
+    let ir = render_template_to_ir(
+        concat!(
+            "$: let count = name.trim.length\n",
+            "button @click=\"choose\"\n",
+            "  {name.upper}\n",
+            "  span \"{count}\"\n",
+            "  {user.upper}\n",
+            "  span \"Tag\"",
+        ),
+        &ctx,
+    )
+    .unwrap();
+    for target in [NativeCodegenTarget::SwiftUi, NativeCodegenTarget::Compose] {
+        let source = generate_native_source(&ir, target, "Screen");
+        for text in [
+            "Text(\"ADA\"",
+            "Text(\"3\"",
+            "text(\"user.upper\")",
+            "Text(\"Tag\"",
+        ] {
+            assert!(source.contains(text), "{target:?} lacks {text}:\n{source}");
+        }
+    }
 }
 
 #[test]

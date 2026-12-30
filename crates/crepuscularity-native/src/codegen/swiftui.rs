@@ -88,7 +88,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             style,
             ..
         } => {
-            let text = SWIFT.text_content(content, bind.as_deref(), scopes);
+            let text = SWIFT.text_content(content, bind.as_deref(), style.as_ref(), scopes);
             let mut out = format!("{pad}Text({text})");
             swiftui_style(&mut out, style.as_ref(), true, indent);
             out

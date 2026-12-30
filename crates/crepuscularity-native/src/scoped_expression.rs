@@ -54,7 +54,7 @@ pub(crate) fn validate_collection_expr(
     }
 }
 
-fn is_computed_property(property: &str) -> bool {
+pub(crate) fn is_computed_property(property: &str) -> bool {
     matches!(
         property,
         "len"

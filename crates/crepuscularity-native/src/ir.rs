@@ -42,6 +42,11 @@ pub struct ViewStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 
+    /// Enclosing loops visible where a forwarded text binding originated.
+    /// Zero means the document; an absent limit uses all enclosing loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_scope_depth: Option<usize>,
+
     /// Source HTML text tag, retained for semantic web output; native hosts ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_tag: Option<String>,

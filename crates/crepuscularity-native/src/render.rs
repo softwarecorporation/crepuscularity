@@ -62,13 +62,28 @@ impl std::ops::Deref for RenderContext<'_> {
     }
 }
 
-fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<HeaderPath> {
+fn forwarded_header_path(ctx: &RenderContext<'_>, expr: &str) -> Option<HeaderPath> {
     if !crate::scoped_expression::is_binding_path(expr) {
         return None;
     }
     let path = expr.trim();
-    let root = path.split('.').next().unwrap_or_default();
-    match paths.get(root) {
+    let mut parts = path.split('.');
+    let root = parts.next()?;
+    let local = ctx.header_paths.get(root);
+    // The shell can read a field named `upper` on an object, but cannot
+    // uppercase a string. A runtime loop item shadows any root snapshot.
+    if !matches!(local, Some(Some(base)) if base.loop_depth > 0) {
+        let mut receiver = ctx.get(root);
+        for part in parts {
+            match receiver {
+                Some(TemplateValue::Scope(object)) => receiver = object.get(part),
+                None | Some(TemplateValue::Null) => break,
+                _ if crate::scoped_expression::is_computed_property(part) => return None,
+                _ => break,
+            }
+        }
+    }
+    match local {
         Some(base) => base.as_ref().map(|base| HeaderPath {
             path: format!("{}{}", base.path, &path[root.len()..]),
             loop_depth: base.loop_depth,
@@ -198,22 +213,22 @@ fn render_nodes_list_inner(
     let mut out = Vec::new();
     let mut declaration_snapshot = None;
     for node in nodes {
-        if let Node::LetDecl(decl) = node {
-            if decl.is_default && template.vars.contains_key(&decl.name) {
-                continue;
-            }
-            let val = eval_expr(&decl.expr, &template)?;
-            let path = forwarded_header_path(&header_paths, &decl.expr);
-            template.to_mut().vars.insert(decl.name.clone(), val);
-            header_paths.to_mut().insert(decl.name.clone(), path);
-            declaration_snapshot.get_or_insert_with(MixedTextSnapshot::enter);
-            continue;
-        }
         let ctx = RenderContext {
             template: &template,
             header_paths: &header_paths,
             ..*parent
         };
+        if let Node::LetDecl(decl) = node {
+            if decl.is_default && template.vars.contains_key(&decl.name) {
+                continue;
+            }
+            let val = eval_expr(&decl.expr, &template)?;
+            let path = forwarded_header_path(&ctx, &decl.expr);
+            template.to_mut().vars.insert(decl.name.clone(), val);
+            header_paths.to_mut().insert(decl.name.clone(), path);
+            declaration_snapshot.get_or_insert_with(MixedTextSnapshot::enter);
+            continue;
+        }
         if let Node::Include(inc) = node {
             let _snapshot = MixedTextSnapshot::enter();
             let (inner_nodes, inner_ctx, _include_guard) =
@@ -226,7 +241,7 @@ fn render_nodes_list_inner(
                 .map(|name| (name.clone(), None))
                 .collect();
             for (name, expr) in &inc.props {
-                paths.insert(name.clone(), forwarded_header_path(ctx.header_paths, expr));
+                paths.insert(name.clone(), forwarded_header_path(&ctx, expr));
             }
             out.extend(render_nodes_list(
                 &inner_nodes,
@@ -248,11 +263,7 @@ fn render_nodes_list_inner(
 fn render_node(node: &Node, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusError> {
     match node {
         Node::Element(el) => render_element(el, ctx),
-        Node::Text(parts) => Ok(ViewNode::Text {
-            content: render_text_inline(parts, ctx)?,
-            bind: text_bind(parts),
-            style: None,
-        }),
+        Node::Text(parts) => render_text_node(parts, ctx, None),
         Node::If(block) => render_if(block, ctx),
         Node::For(block) => render_for(block, ctx),
         Node::Match(block) => render_match(block, ctx),
@@ -269,19 +280,55 @@ fn render_node(node: &Node, ctx: &RenderContext<'_>) -> Result<ViewNode, CrepusE
         Node::Embed(_) => Err(CrepusError::render(
             "View IR does not support embedded islands; use the web site build or adapter=\"webview\"",
         )),
-        Node::RawText(expr) => Ok(ViewNode::Text {
-            content: value_to_str(&eval_expr(expr, ctx)?),
-            // A structured button draws its children instead of its label parts.
-            // Resolve aliases here; the native model cannot see template locals.
-            bind: if ctx.button_content {
-                forwarded_header_path(ctx.header_paths, expr).map(|binding| binding.path)
+        Node::RawText(expr) => {
+            let mut style = None;
+            let bind = if ctx.button_content {
+                button_text_binding(expr, ctx, &mut style)
             } else {
                 None
-            },
-            style: None,
-        }),
+            };
+            Ok(ViewNode::Text {
+                content: value_to_str(&eval_expr(expr, ctx)?),
+                bind,
+                style,
+            })
+        }
         Node::RawHtml(_) => Err(CrepusError::render("View IR does not support raw HTML")),
     }
+}
+
+// A structured button draws its children instead of its label parts.
+// Resolve aliases here; the native model cannot see template locals.
+fn button_text_binding(
+    expr: &str,
+    ctx: &RenderContext<'_>,
+    style: &mut Option<ViewStyle>,
+) -> Option<String> {
+    let binding = forwarded_header_path(ctx, expr)?;
+    if binding.loop_depth < ctx.loop_depth {
+        style.get_or_insert_default().text_scope_depth = Some(binding.loop_depth);
+    }
+    Some(binding.path)
+}
+
+fn render_text_node(
+    parts: &[TextPart],
+    ctx: &RenderContext<'_>,
+    mut style: Option<ViewStyle>,
+) -> Result<ViewNode, CrepusError> {
+    let bind = match parts {
+        [TextPart::Expr(expr)]
+            if ctx.button_content && crate::scoped_expression::is_binding_path(expr) =>
+        {
+            button_text_binding(expr, ctx, &mut style)
+        }
+        _ => text_bind(parts),
+    };
+    Ok(ViewNode::Text {
+        content: render_text_inline(parts, ctx)?,
+        bind,
+        style,
+    })
 }
 
 fn stack_column_raw(children: Vec<ViewNode>) -> ViewNode {
@@ -508,13 +555,8 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
 
     if is_text_tag(tag) && el.children.len() == 1 {
         if let Node::Text(parts) = &el.children[0] {
-            let txt = render_text_inline(parts, ctx)?;
             let st = style::extract_text_style(classes.clone(), Some(ctx)).opt();
-            return Ok(ViewNode::Text {
-                content: txt,
-                bind: text_bind(parts),
-                style: st,
-            });
+            return render_text_node(parts, ctx, st);
         }
     }
 
@@ -649,7 +691,7 @@ fn section_header(
         let Some(bind) = binding_raw(el, "header")? else {
             return Ok((None, None));
         };
-        if let Some(path) = forwarded_header_path(ctx.header_paths, &bind) {
+        if let Some(path) = forwarded_header_path(ctx, &bind) {
             return Ok((None, Some(path)));
         }
     }

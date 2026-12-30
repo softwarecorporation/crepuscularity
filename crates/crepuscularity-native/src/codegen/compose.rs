@@ -240,7 +240,7 @@ fn compose_child(
             ..
         } => {
             let args = compose_text_args_with_base(style.as_ref(), base_modifier.clone());
-            let text = KOTLIN.text_content(content, bind.as_deref(), scopes);
+            let text = KOTLIN.text_content(content, bind.as_deref(), style.as_ref(), scopes);
             format!("{pad}Text({text}{args})")
         }
         ViewNode::If {

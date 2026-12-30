@@ -5,7 +5,7 @@
   "irVersion": 7,
   "completion": {
     "nodes": 25,
-    "styles": 85,
+    "styles": 86,
     "events": [
       "click",
       "change",
@@ -381,6 +381,10 @@
     "listStyle": {
       "status": "unsupported",
       "evidence": "Added for inset lists; the decoder rejects the field until list chrome is drawn."
+    },
+    "textScopeDepth": {
+      "status": "unsupported",
+      "evidence": "The decoder rejects forwarded text scopes until it supports structured button content."
     }
   },
   "events": {
@@ -412,6 +416,6 @@
     "Immutable final review and CI",
     "Apply audited CLI version/lock proposal in coordinated source and pass full CLI validation before publication",
     "New ViewStyle metadata: ten unsupported fields; htmlDisplayContents is validated and intentionally ignored for native layout.",
-    "Section headers, button content and the three newest ViewStyle fields are in the IR snapshot; the decoder rejects them until each is drawn."
+    "Section headers, button content, forwarded text scopes, dark colours and inset list styles are in the IR snapshot; the decoder rejects them until supported."
   ]
 }
