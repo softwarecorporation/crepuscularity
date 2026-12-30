@@ -124,15 +124,17 @@ fn compose_stack_alignment(axis: StackAxis, align_items: Option<&str>) -> Option
     }
 }
 
-// A root modifier belongs to the group. Flow alignment and inset decoration belong
-// to each child actually emitted by a branch or loop, not to a wrapping Column.
+// A root modifier belongs to the group. Stack axis, flow alignment and inset decoration
+// belong to each child actually emitted by a branch or loop, not to a wrapping Column.
 #[derive(Clone, Copy)]
 enum ChildLayout {
     Plain,
     Modified(&'static str),
+    Stack(StackAxis),
     FlowRow(&'static str),
     InsetGroup,
     InsetRow,
+    InsetCardContent,
 }
 
 impl ChildLayout {
@@ -197,11 +199,11 @@ fn compose_child(
             Some(base.to_string())
         }
         _ if matches!(node, ViewNode::If { .. } | ViewNode::ForEach { .. }) => None,
-        ChildLayout::Plain => None,
+        ChildLayout::Plain | ChildLayout::Stack(_) | ChildLayout::InsetCardContent => None,
         ChildLayout::FlowRow(alignment) => Some(format!("Modifier.align({alignment})")),
         ChildLayout::InsetGroup => return compose_inset_group(node, indent, scopes),
         ChildLayout::InsetRow => {
-            let row = compose_inset_row(node, indent, scopes);
+            let row = compose_inset_row(node, indent, ChildLayout::Plain, scopes);
             return format!(
                 "{pad}if (__crepusHasRow) {INSET_DIVIDER}\n{pad}__crepusHasRow = true\n{row}"
             );
@@ -215,7 +217,9 @@ fn compose_child(
             style,
             ..
         } => {
-            base_modifier = compose_visibility(base_modifier, style.as_ref());
+            if !matches!(layout, ChildLayout::InsetCardContent) {
+                base_modifier = compose_visibility(base_modifier, style.as_ref());
+            }
             KOTLIN.header_text(
                 header.as_deref(),
                 header_bind.as_deref(),
@@ -304,14 +308,13 @@ fn compose_child(
                 args.push(format!("{parameter} = {alignment}"));
             }
             let args = args.join(", ");
-            let inner = if wrap {
+            let child_layout = if wrap {
                 // Foundation 1.7 exposes alignment on FlowRowScope, not FlowRow itself.
-                alignment
-                    .map_or(ChildLayout::Plain, ChildLayout::FlowRow)
-                    .children(children, indent + 1, scopes)
+                alignment.map_or(ChildLayout::Plain, ChildLayout::FlowRow)
             } else {
-                compose_scoped_children(children, indent + 1, scopes, *axis)
+                ChildLayout::Stack(*axis)
             };
+            let inner = child_layout.children(children, indent + 1, scopes);
             let out = format!("{pad}{view}({args}) {{\n{inner}\n{pad}}}");
             compose_section(out, title, title_modifier, style.as_ref(), 14, indent)
         }
@@ -506,10 +509,19 @@ fn compose_child(
         ViewNode::Spacer { size, style } => {
             let base = compose_modifier_chain(base_modifier, style.as_ref())
                 .unwrap_or_else(|| "Modifier".to_string());
-            format!(
-                "{pad}Spacer(modifier = {base}.height({:?}.dp))",
-                nonnegative_opt(*size).unwrap_or(8.0)
-            )
+            // Only Row and Column scopes give an unsized spacer the free space.
+            match (layout, nonnegative_opt(*size)) {
+                (ChildLayout::Stack(_), None) => {
+                    format!("{pad}Spacer(modifier = {base}.weight(1f))")
+                }
+                (ChildLayout::Stack(StackAxis::Row), Some(size)) => {
+                    format!("{pad}Spacer(modifier = {base}.width({size:?}.dp))")
+                }
+                (_, size) => format!(
+                    "{pad}Spacer(modifier = {base}.height({:?}.dp))",
+                    size.unwrap_or(8.0)
+                ),
+            }
         }
         ViewNode::Dropzone {
             label,
@@ -1338,44 +1350,17 @@ fn compose_font_weight(weight: u16) -> &'static str {
     }
 }
 
-/// Children of a row or a column. A spacer there takes the free space along the
-/// axis, as `Spacer()` does in SwiftUI; with a size it keeps that size.
-fn compose_scoped_children(
-    children: &[ViewNode],
-    indent: usize,
-    scopes: &[ScopeBinding],
-    axis: StackAxis,
-) -> String {
-    children
-        .iter()
-        .map(|child| {
-            let ViewNode::Spacer { size, style } = child else {
-                return compose_node(child, indent, scopes);
-            };
-            let base = compose_modifier_chain(None, style.as_ref())
-                .unwrap_or_else(|| "Modifier".to_string());
-            let pad = indent_str(indent);
-            match nonnegative_opt(*size) {
-                Some(size) => {
-                    let (dimension, value) = match axis {
-                        StackAxis::Row => ("width", size),
-                        StackAxis::Column => ("height", size),
-                    };
-                    format!("{pad}Spacer(modifier = {base}.{dimension}({value:?}.dp))")
-                }
-                None => format!("{pad}Spacer(modifier = {base}.weight(1f))"),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 const INSET_DIVIDER: &str = "HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)";
 
 /// One row of an inset list on Compose, with the insets a list row keeps on iOS.
-fn compose_inset_row(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
+fn compose_inset_row(
+    node: &ViewNode,
+    indent: usize,
+    layout: ChildLayout,
+    scopes: &[ScopeBinding],
+) -> String {
     let pad = indent_str(indent);
-    let content = compose_node(node, indent + 1, scopes);
+    let content = compose_child(node, indent + 1, layout, scopes);
     format!("{pad}Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {{\n{content}\n{pad}}}")
 }
 
@@ -1383,7 +1368,7 @@ fn compose_inset_row(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) ->
 /// under the stack's header.
 fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
     let pad = indent_str(indent);
-    let (title, children, style, gesture) = match node {
+    let (title, group_children, stack_style) = match node {
         ViewNode::Stack {
             axis: StackAxis::Column,
             spacing: None,
@@ -1402,18 +1387,24 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
                 *header_scope_depth,
                 scopes,
             ),
-            children.as_slice(),
+            Some(children.as_slice()),
             style.as_ref(),
-            compose_gesture_modifier(node, None, scopes),
         ),
-        other => (None, std::slice::from_ref(other), None, None),
+        ViewNode::Stack { style, .. } => (None, None, style.as_ref()),
+        _ => (None, None, None),
+    };
+    // An explicit stack stays in one padded row. Only its visibility moves to the card.
+    let (group_style, gesture) = if group_children.is_some() {
+        (stack_style, compose_gesture_modifier(node, None, scopes))
+    } else {
+        (None, None)
     };
     let (base, title_modifier) = if title.is_some() {
-        (gesture, compose_visibility(None, style))
+        (gesture, compose_visibility(None, stack_style))
     } else {
-        (compose_visibility(gesture, style), None)
+        (compose_visibility(gesture, stack_style), None)
     };
-    let mut card_style = style.cloned().unwrap_or_default();
+    let mut card_style = group_style.cloned().unwrap_or_default();
     card_style.corner_radius = finite_opt(card_style.corner_radius).or(Some(12.0));
     let modifier = compose_surface_modifier(
         base,
@@ -1422,24 +1413,27 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
     )
     .unwrap_or_else(|| "Modifier".to_string());
     let row_pad = indent_str(indent + 2);
-    let rows = if children
-        .iter()
-        .any(|child| matches!(child, ViewNode::If { .. } | ViewNode::ForEach { .. }))
-    {
-        // Every item of a loop is a row of its own. A skipped branch or an empty
-        // loop must not advance the divider position, even across sibling loops.
-        let rows = ChildLayout::InsetRow.children(children, indent + 2, scopes);
-        format!("{row_pad}var __crepusHasRow = false\n{rows}")
-    } else {
-        children
+    let rows = match group_children {
+        None => compose_inset_row(node, indent + 2, ChildLayout::InsetCardContent, scopes),
+        Some(children)
+            if children
+                .iter()
+                .any(|child| matches!(child, ViewNode::If { .. } | ViewNode::ForEach { .. })) =>
+        {
+            // Every item of a loop is a row of its own. A skipped branch or an empty
+            // loop must not advance the divider position, even across sibling loops.
+            let rows = ChildLayout::InsetRow.children(children, indent + 2, scopes);
+            format!("{row_pad}var __crepusHasRow = false\n{rows}")
+        }
+        Some(children) => children
             .iter()
-            .map(|child| compose_inset_row(child, indent + 2, scopes))
+            .map(|child| compose_inset_row(child, indent + 2, ChildLayout::Plain, scopes))
             .collect::<Vec<_>>()
-            .join(&format!("\n{row_pad}{INSET_DIVIDER}\n"))
+            .join(&format!("\n{row_pad}{INSET_DIVIDER}\n")),
     };
     let card_pad = indent_str(indent + 1);
     let card = format!("{card_pad}Column(modifier = {modifier}) {{\n{rows}\n{card_pad}}}");
-    let group = compose_section(card, title, title_modifier, style, 12, indent + 1);
+    let group = compose_section(card, title, title_modifier, group_style, 12, indent + 1);
     format!("{pad}item {{\n{group}\n{pad}}}")
 }
 
@@ -1596,6 +1590,31 @@ mod layout_tests {
     }
 
     #[test]
+    fn button_spacers_keep_the_nearest_stack_axis_through_loops_and_branches() {
+        let output = generated(concat!(
+            "button\n  hstack\n    span \"Label\"\n",
+            "    for item in {items}\n      if {item.visible}\n",
+            "        spacer size=12\n      else\n        spacer\n",
+            "      span \"{item.label}\"\n",
+            "    vstack\n      if {show}\n        spacer size=6\n      else\n        spacer"
+        ));
+        let spacers = output
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("Spacer("))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spacers,
+            [
+                "Spacer(modifier = Modifier.width(12.0.dp))",
+                "Spacer(modifier = Modifier.weight(1f))",
+                "Spacer(modifier = Modifier.height(6.0.dp))",
+                "Spacer(modifier = Modifier.weight(1f))",
+            ]
+        );
+    }
+
+    #[test]
     fn dark_only_styles_use_each_light_appearance_default() {
         let output = generated(concat!(
             "div dark:text-red-500 dark:bg-black\n",
@@ -1643,6 +1662,27 @@ mod layout_tests {
             assert_eq!(output.matches("vertical = 10.dp").count(), 1);
             assert!(!output.contains("HorizontalDivider("));
         }
+    }
+
+    #[test]
+    fn hidden_spaced_stack_hides_the_inset_card_but_keeps_its_own_layout() {
+        let output = generated(concat!(
+            "list inset\n  vstack hidden gap-8 bg-white p-2 @longpress=\"inspect\"\n",
+            "    span \"A\"\n    span \"B\""
+        ));
+        assert!(output.contains(concat!(
+            "Column(modifier = Modifier.alpha(0f).clip(RoundedCornerShape(12.dp))",
+            ".background(MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)))"
+        )));
+        assert!(output.contains(concat!(
+            "Column(modifier = Modifier.crepusLongPress(\"inspect\")",
+            ".background(Color(0xFFFFFFFF)).padding(8.dp), ",
+            "verticalArrangement = Arrangement.spacedBy(32.dp))"
+        )));
+        assert_eq!(output.matches(".alpha(0f)").count(), 1);
+        assert_eq!(output.matches(".crepusLongPress(\"inspect\")").count(), 1);
+        assert_eq!(output.matches("vertical = 10.dp").count(), 1);
+        assert!(!output.contains("HorizontalDivider("));
     }
 
     #[test]

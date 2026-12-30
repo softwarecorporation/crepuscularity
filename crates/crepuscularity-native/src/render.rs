@@ -633,7 +633,9 @@ fn section_header(
     if headers.next().is_some() {
         return Err(CrepusError::render("duplicate header binding"));
     }
-    if crepuscularity_core::eval::eval_literal(&header.value).is_none() {
+    if header.origin != BindingOrigin::Attribute
+        && crepuscularity_core::eval::eval_literal(&header.value).is_none()
+    {
         let Some(bind) = binding_raw(el, "header")? else {
             return Ok((None, None));
         };
@@ -1787,6 +1789,24 @@ mod tests {
         assert_eq!(stack_header(&ir.root[0]), (Some("AdaLovelace"), None));
         assert_eq!(stack_header(&ir.root[1]), (Some("GraceHopper"), None));
         assert_eq!(stack_header(&ir.root[2]), (None, Some("profile.name")));
+    }
+
+    #[test]
+    fn angular_attribute_headers_capture_values_and_omit_null_without_live_paths() {
+        for (value, expected) in [
+            (TemplateValue::Str("Recent".into()), Some("Recent")),
+            (TemplateValue::Null, None),
+        ] {
+            let mut ctx = TemplateContext::new();
+            ctx.set("title", value);
+            let ir = render_template_to_ir_with_path(
+                r#"<section [attr.header]="title"></section>"#,
+                &ctx,
+                Some(std::path::Path::new("view.component.html")),
+            )
+            .unwrap();
+            assert_eq!(stack_header(&ir.root[0]), (expected, None));
+        }
     }
 
     #[test]
