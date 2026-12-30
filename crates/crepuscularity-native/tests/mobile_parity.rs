@@ -86,6 +86,13 @@ fn section_headers_are_kept_as_text_or_bindings() {
 }
 
 #[test]
+fn bare_hidden_hides_a_section_but_a_false_expression_does_not() {
+    let ir = lower("section hidden\n  span \"a\"\nsection hidden={false}\n  span \"b\"");
+    assert_eq!(ir["root"][0]["style"]["hidden"], true);
+    assert_ne!(ir["root"][1]["style"]["hidden"], true);
+}
+
+#[test]
 fn button_children_with_layout_become_button_content() {
     let ir = lower(concat!(
         "for item in {items}\n",

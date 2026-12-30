@@ -396,12 +396,7 @@ fn render_element(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
             node.set_id(value_to_str(&value));
         }
     }
-    if el
-        .bindings
-        .iter()
-        .any(|binding| binding.matches_prop("hidden") && binding.origin == BindingOrigin::Attribute)
-        && single_binding_value(el, "hidden", ctx)?.is_some()
-    {
+    if binding_bool(el, "hidden", ctx)? == Some(true) {
         node.style_mut().get_or_insert_with(Default::default).hidden = Some(true);
     }
     let tag = el.tag.to_ascii_lowercase();
