@@ -664,7 +664,16 @@ fn render_form_element(
                 )));
             }
         }
-        let label = component_label(el, ctx)?;
+        // Nonempty attribute labels retain their precedence and snapshot semantics.
+        let (label, label_parts, children) = if let Some(label) = attribute_label(el, ctx)? {
+            (label, Vec::new(), Vec::new())
+        } else {
+            (
+                collect_primary_text(&el.children, ctx)?,
+                button_label_parts(el, ctx)?,
+                button_children(el, ctx)?,
+            )
+        };
         let on_click = el
             .event_handlers
             .iter()
@@ -672,9 +681,9 @@ fn render_form_element(
             .map(|e| e.handler.clone());
         let hints = style::extract_stack_hints(classes.to_vec(), Some(ctx));
         return Ok(Some(ViewNode::Button {
-            children: button_children(el, ctx)?,
+            children,
             label,
-            label_parts: button_label_parts(el, ctx)?,
+            label_parts,
             on_click,
             on_long_press: None,
             style: hints.style.opt(),
@@ -1200,10 +1209,6 @@ fn slug_option_value(label: &str) -> String {
 }
 
 fn button_label_parts(el: &Element, ctx: &TemplateContext) -> Result<Vec<LabelPart>, CrepusError> {
-    // Nonempty attribute labels retain their precedence and snapshot semantics.
-    if binding_value_string(el, "label", ctx)?.is_some_and(|label| !label.trim().is_empty()) {
-        return Ok(Vec::new());
-    }
     Ok(primary_text_parts(&el.children, ctx)?
         .filter(|parts| parts.iter().any(|part| matches!(part, TextPart::Expr(_))))
         .map(|parts| {
@@ -1222,15 +1227,18 @@ fn component_label(el: &Element, ctx: &TemplateContext) -> Result<String, Crepus
     optional_component_label(el, ctx).map(|label| label.unwrap_or_default())
 }
 
+fn attribute_label(el: &Element, ctx: &TemplateContext) -> Result<Option<String>, CrepusError> {
+    Ok(binding_value_string(el, "label", ctx)?
+        .map(|label| label.trim().to_owned())
+        .filter(|label| !label.is_empty()))
+}
+
 fn optional_component_label(
     el: &Element,
     ctx: &TemplateContext,
 ) -> Result<Option<String>, CrepusError> {
-    if let Some(label) = binding_value_string(el, "label", ctx)? {
-        let label = label.trim().to_string();
-        if !label.is_empty() {
-            return Ok(Some(label));
-        }
+    if let Some(label) = attribute_label(el, ctx)? {
+        return Ok(Some(label));
     }
     let label = collect_primary_text(el.children.as_slice(), ctx)?;
     Ok((!label.is_empty()).then_some(label))

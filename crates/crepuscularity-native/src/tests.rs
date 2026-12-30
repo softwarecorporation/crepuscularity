@@ -2406,6 +2406,8 @@ fn button_labels_evaluate_attributes_and_fall_back_to_children() {
     ctx.set("caption", " Save ");
     for (template, expected) in [
         ("button label={caption}\n  \"Fallback\"", "Save"),
+        ("button label={caption}\n  span \"Fallback\"", "Save"),
+        ("button label=\"Save\"\n  span \"Fallback\"", "Save"),
         ("button label=\" \"\n  \"Fallback\"", "Fallback"),
         ("button\n  \"Fallback\"", "Fallback"),
     ] {
@@ -2418,7 +2420,15 @@ fn button_labels_evaluate_attributes_and_fall_back_to_children() {
         let compose = generate_native_source(&ir, NativeCodegenTarget::Compose, "LabeledButton");
         assert!(swift.contains(&format!("Text(\"{expected}\")")));
         assert!(compose.contains(&format!("Text(\"{expected}\")")));
+        if expected == "Save" {
+            assert!(!swift.contains("Fallback"));
+            assert!(!compose.contains("Fallback"));
+        }
     }
+    let ir = render_template_to_ir("button label=\" \"\n  span \"Fallback\"", &ctx).unwrap();
+    assert!(
+        matches!(&ir.root[0], crate::ViewNode::Button { children, .. } if !children.is_empty())
+    );
     assert!(render_template_to_ir("button label={1 +}", &ctx).is_err());
 }
 
