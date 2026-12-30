@@ -36,15 +36,16 @@ pub fn to_json_owned(ir: ViewIr) -> Result<String, serde_json::Error> {
                     // Structural field names are emitted by Serde; user quotes
                     // are escaped. Scan the original shell in field order so
                     // empty tab children remain distinct.
-                    let field = format!("\"{key}\":[]");
+                    let field = format!("\"{key}\":[");
                     let start = cursor
                         + shell[cursor..]
                             .find(&field)
-                            .expect("detached child field must be serialized as an empty array");
-                    let array_start = start + field.len() - 2;
+                            .expect("detached child field must be serialized as an array");
+                    let array_start = start + field.len() - 1;
                     fields.push(Task::Raw(shell[cursor..array_start].to_owned()));
                     fields.push(Task::Nodes(children));
-                    cursor = array_start + 2;
+                    // The shell contains only empty arrays or one fieldless spacer.
+                    cursor = array_start + shell[array_start..].find(']').unwrap() + 1;
                 }
                 fields.push(Task::Raw(shell[cursor..].to_owned()));
                 tasks.extend(fields.into_iter().rev());
@@ -62,6 +63,18 @@ fn take_children(node: &mut ViewNode) -> Vec<(&'static str, Vec<ViewNode>)> {
         | ViewNode::Link { children, .. }
         | ViewNode::List { children, .. }
         | ViewNode::ListItem { children, .. } => vec![("children", std::mem::take(children))],
+        ViewNode::Button { children, .. } => {
+            if children.is_empty() {
+                return Vec::new();
+            }
+            // Button omits empty children. Keep the field in its Serde position
+            // with a shallow placeholder until the real children are emitted.
+            let placeholder = ViewNode::Spacer {
+                size: None,
+                style: None,
+            };
+            vec![("children", std::mem::replace(children, vec![placeholder]))]
+        }
         ViewNode::ForEach { item_body, .. } => vec![("itemBody", std::mem::take(item_body))],
         ViewNode::If {
             then_children,
@@ -81,7 +94,6 @@ fn take_children(node: &mut ViewNode) -> Vec<(&'static str, Vec<ViewNode>)> {
         // Keep this exhaustive: adding a container must explicitly decide how
         // its children are detached before Serde runs.
         ViewNode::Text { .. }
-        | ViewNode::Button { .. }
         | ViewNode::Toggle { .. }
         | ViewNode::Checkbox { .. }
         | ViewNode::Slider { .. }
@@ -118,10 +130,38 @@ mod tests {
     }
 
     #[test]
+    fn deep_button_content_serializes_on_a_default_test_thread() {
+        let mut node = ViewNode::Text {
+            content: "leaf".to_owned(),
+            bind: None,
+            style: None,
+        };
+        for _ in 0..2_000 {
+            node = ViewNode::Button {
+                label: String::new(),
+                label_parts: Vec::new(),
+                children: vec![node],
+                on_click: None,
+                on_long_press: None,
+                style: None,
+            };
+        }
+        let json = to_json_owned(ViewIr {
+            version: crate::IR_VERSION,
+            root: vec![node],
+        })
+        .unwrap();
+        assert_eq!(json.matches("\"children\":[").count(), 2_000);
+        assert!(json.contains("\"content\":\"leaf\""));
+    }
+
+    #[test]
     fn owned_encoding_matches_serde_for_every_recursive_container() {
         let leaf = json!({"kind":"text", "content":"\"children\":[] 雪\n"});
         let children = json!([leaf, {"kind":"text", "content":"Second child"}]);
         let cases = [
+            json!({"kind":"button", "label":"Save", "children":[]}),
+            json!({"kind":"button", "label":"\"children\":[]", "children":children, "onClick":"save"}),
             json!({"kind":"stack", "axis":"column", "children":children}),
             json!({"kind":"scroll", "axis":"column", "children":children}),
             json!({"kind":"dropzone", "label":"Drop", "children":children}),
