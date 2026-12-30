@@ -54,22 +54,17 @@ impl std::ops::Deref for RenderContext<'_> {
     }
 }
 
-fn header_path(paths: &HeaderPaths, path: &str) -> Option<String> {
-    let path = path.trim();
+fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<String> {
+    if !crate::scoped_expression::is_binding_path(expr) {
+        return None;
+    }
+    let path = expr.trim();
     let root = path.split('.').next().unwrap_or_default();
     match paths.get(root) {
         Some(base) => base
             .as_ref()
             .map(|base| format!("{base}{}", &path[root.len()..])),
         None => Some(path.to_owned()),
-    }
-}
-
-fn forwarded_header_path(paths: &HeaderPaths, expr: &str) -> Option<String> {
-    if crate::scoped_expression::is_binding_path(expr) {
-        header_path(paths, expr)
-    } else {
-        None
     }
 }
 
@@ -616,7 +611,7 @@ fn section_header(
         let Some(bind) = binding_raw(el, "header")? else {
             return Ok((None, None));
         };
-        if let Some(path) = header_path(ctx.header_paths, &bind) {
+        if let Some(path) = forwarded_header_path(ctx.header_paths, &bind) {
             return Ok((None, Some(path)));
         }
     }
@@ -1737,6 +1732,29 @@ mod tests {
             };
             assert_eq!(stack_header(&children[0]), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn compound_headers_use_the_current_scope_and_dotted_paths_stay_live() {
+        let files = HashMap::from([
+            (
+                "main.crepus".into(),
+                concat!(
+                    "section header={first + last}\n",
+                    "include card.crepus first=\"Grace\" last=\"Hopper\"\n",
+                    "section header={profile.name}",
+                )
+                .into(),
+            ),
+            ("card.crepus".into(), "section header={first + last}".into()),
+        ]);
+        let mut ctx = TemplateContext::new();
+        ctx.set("first", "Ada");
+        ctx.set("last", "Lovelace");
+        let ir = render_from_files(&files, "main.crepus", &ctx).unwrap();
+        assert_eq!(stack_header(&ir.root[0]), (Some("AdaLovelace"), None));
+        assert_eq!(stack_header(&ir.root[1]), (Some("GraceHopper"), None));
+        assert_eq!(stack_header(&ir.root[2]), (None, Some("profile.name")));
     }
 
     #[test]
