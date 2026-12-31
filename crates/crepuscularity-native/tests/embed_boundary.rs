@@ -48,21 +48,17 @@ fn webview_adapter_remains_supported_as_an_ordinary_node() {
 #[test]
 fn supported_webviews_cannot_be_hidden_inside_flattened_label_metadata() {
     let island = "<island src='https://example.invalid/view' adapter='webview'/>";
-    for source in [
-        format!("<button>{island}</button>"),
-        format!("<picker><option value='one'>{island}</option></picker>"),
-    ] {
-        let error = render_template_to_ir_with_path(
-            &source,
-            &TemplateContext::new(),
-            Some(Path::new("Entry.jsx")),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("View IR does not support embedded islands"),
-            "{error}"
-        );
-    }
+    let source = format!("<picker><option value='one'>{island}</option></picker>");
+    let error = render_template_to_ir_with_path(
+        &source,
+        &TemplateContext::new(),
+        Some(Path::new("Entry.jsx")),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("View IR does not support embedded islands"),
+        "{error}"
+    );
 }

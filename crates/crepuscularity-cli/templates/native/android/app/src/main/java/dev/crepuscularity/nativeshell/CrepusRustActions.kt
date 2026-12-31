@@ -13,6 +13,11 @@ import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,6 +26,72 @@ import java.io.File
 object CrepusStateStore {
     private val json = Json { ignoreUnknownKeys = true }
     private var revision by mutableLongStateOf(0L)
+
+    private data class Draft(val sequence: Long, val value: JsonElement)
+    private val drafts = mutableMapOf<String, Draft>()
+    private var nextSequence = 0L
+
+    private val jsonNumber = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+
+    fun snapshotDraft(raw: String): JsonElement {
+        val value = json.parseToJsonElement(raw)
+        fun validate(value: JsonElement) {
+            when (value) {
+                is JsonObject -> value.values.forEach(::validate)
+                is JsonArray -> value.forEach(::validate)
+                is JsonPrimitive -> if (!value.isString && value.content !in listOf("null", "true", "false")) {
+                    require(jsonNumber.matches(value.content) && value.content.toDoubleOrNull()?.isFinite() == true) {
+                        "invalid or non-finite change number"
+                    }
+                }
+            }
+        }
+        validate(value)
+        return value
+    }
+
+    fun beginDraft(path: String, value: JsonElement): Long {
+        val sequence = ++nextSequence
+        drafts[path] = Draft(sequence, value)
+        revision += 1
+        return sequence
+    }
+
+    fun clearDraft(path: String, sequence: Long) {
+        if (drafts[path]?.sequence == sequence) {
+            drafts.remove(path)
+            revision += 1
+        }
+    }
+
+    fun draftText(path: String, fallback: () -> String): String {
+        revision
+        val value = drafts[path]?.value ?: return fallback()
+        if (value is JsonPrimitive && value.isString) return value.content
+        return text("__crepusDraftValue", "__crepusDraftValue", value)
+    }
+
+    fun draftBool(path: String, fallback: () -> Boolean): Boolean {
+        revision
+        return when (val value = drafts[path]?.value ?: return fallback()) {
+            JsonNull -> false
+            is JsonPrimitive -> if (value.isString) value.content.isNotEmpty()
+                else value.booleanOrNull ?: (value.content.toDoubleOrNull()?.let { it != 0.0 } ?: false)
+            is JsonArray -> value.isNotEmpty()
+            is JsonObject -> value.isNotEmpty()
+        }
+    }
+
+    fun draftNumber(path: String, fallback: () -> Float): Float {
+        revision
+        val draft = drafts[path]?.value ?: return fallback()
+        val value = if (draft is JsonPrimitive && draft.isString) {
+            number("__crepusDraftValue", "__crepusDraftValue", draft)
+        } else {
+            (draft as? JsonPrimitive)?.floatOrNull
+        }
+        return if (value != null && value.isFinite()) value else 0f
+    }
 
     fun applyResult(raw: String) {
         if (CrepusRustActions.storeResultJson(raw)) {
@@ -74,6 +145,14 @@ object CrepusRustActions {
     external fun initAndroid(context: Context)
     external fun lastError(): String
     external fun shutdownAndroid()
+
+    internal fun dispatchQueuedChange(action: String, bind: String, valueJson: String): String =
+        runCatching { dispatchChangeJson(action, bind, valueJson) }.getOrElse(::queuedChangeError)
+
+    internal fun queuedChangeError(error: Throwable): String = JsonObject(mapOf(
+        "ok" to JsonPrimitive(false),
+        "error" to JsonPrimitive(error.message ?: error.toString()),
+    )).toString()
 
     fun install(activity: ComponentActivity) {
         this.activity = activity

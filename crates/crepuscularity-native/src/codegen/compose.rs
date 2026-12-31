@@ -25,6 +25,36 @@ pub(super) fn generate_compose(ir: &ViewIr, view_name: &str) -> String {
     } else {
         source
     };
+    let mut extra_imports = String::new();
+    for (used, import) in [
+        (
+            body.contains("crepusColor(") || body.contains("isSystemInDarkTheme()"),
+            "import androidx.compose.foundation.isSystemInDarkTheme\n",
+        ),
+        (
+            body.contains("MaterialTheme."),
+            "import androidx.compose.material3.MaterialTheme\n",
+        ),
+        (
+            body.contains("surfaceColorAtElevation("),
+            "import androidx.compose.material3.surfaceColorAtElevation\n",
+        ),
+        (
+            body.contains("TextButton("),
+            "import androidx.compose.material3.TextButton\n",
+        ),
+    ] {
+        if used {
+            extra_imports.push_str(import);
+        }
+    }
+    let source = format!("{extra_imports}{source}");
+    let source = if body.contains("crepusColor(") {
+        let helper = "\n@Composable\nprivate fun crepusColor(light: Long, dark: Long = light): Color =\n    if (isSystemInDarkTheme()) Color(dark) else Color(light)\n";
+        format!("{source}{helper}")
+    } else {
+        source
+    };
     if body.contains(".crepusLongPress(") {
         let imports = "import androidx.compose.foundation.gestures.awaitEachGesture\nimport androidx.compose.foundation.gestures.awaitFirstDown\nimport androidx.compose.foundation.gestures.awaitLongPressOrCancellation\nimport androidx.compose.ui.input.pointer.PointerEventPass\nimport androidx.compose.ui.input.pointer.pointerInput\nimport androidx.compose.ui.semantics.onLongClick\nimport androidx.compose.ui.semantics.semantics\n";
         let helper = r#"
@@ -54,7 +84,7 @@ private fun Modifier.crepusLongPress(action: String, allowConsumedDown: Boolean 
 
 fn compose_nodes(nodes: &[ViewNode], indent: usize, scopes: &[ScopeBinding]) -> String {
     if nodes.len() == 1 {
-        compose_node_with_base(&nodes[0], indent, Some("modifier".to_string()), scopes)
+        compose_child(&nodes[0], indent, ChildLayout::Modified("modifier"), scopes)
     } else {
         let pad = indent_str(indent);
         let inner = compose_children(nodes, indent + 1, scopes);
@@ -83,48 +113,115 @@ fn compose_arrangement(axis: StackAxis, spacing: f32, justify_content: Option<&s
     }
 }
 
-fn compose_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
-    compose_node_with_base(node, indent, None, scopes)
+/// Where `items-*` places a stack's children across its axis.
+fn compose_stack_alignment(axis: StackAxis, align_items: Option<&str>) -> Option<&'static str> {
+    match (axis, align_items) {
+        (StackAxis::Row, Some("center")) => Some("Alignment.CenterVertically"),
+        (StackAxis::Row, Some("end")) => Some("Alignment.Bottom"),
+        (StackAxis::Column, Some("center")) => Some("Alignment.CenterHorizontally"),
+        (StackAxis::Column, Some("end")) => Some("Alignment.End"),
+        _ => None,
+    }
 }
 
-fn compose_node_with_base(
+// A root modifier belongs to the group. Stack axis, flow alignment and inset decoration
+// belong to each child actually emitted by a branch or loop, not to a wrapping Column.
+#[derive(Clone, Copy)]
+enum ChildLayout {
+    Plain,
+    Modified(&'static str),
+    Stack(StackAxis),
+    FlowRow(&'static str),
+    InsetGroup,
+    InsetRow,
+    InsetCardContent,
+}
+
+impl ChildLayout {
+    fn children(self, nodes: &[ViewNode], indent: usize, scopes: &[ScopeBinding]) -> String {
+        nodes
+            .iter()
+            .map(|child| compose_child(child, indent, self, scopes))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn compose_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
+    compose_child(node, indent, ChildLayout::Plain, scopes)
+}
+
+fn compose_gesture_modifier(
+    node: &ViewNode,
+    base_modifier: Option<String>,
+    scopes: &[ScopeBinding],
+) -> Option<String> {
+    let Some(action) = KOTLIN.long_press(node, scopes) else {
+        return base_modifier;
+    };
+    let control = if matches!(node, ViewNode::Button { .. } | ViewNode::Toggle { .. }) {
+        ", true"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{}.crepusLongPress({action}{control})",
+        base_modifier.as_deref().unwrap_or("Modifier")
+    ))
+}
+
+fn compose_child(
     node: &ViewNode,
     indent: usize,
-    base_modifier: Option<String>,
+    layout: ChildLayout,
     scopes: &[ScopeBinding],
 ) -> String {
     let pad = indent_str(indent);
-    if let Some(base) = &base_modifier {
-        if let ViewNode::If { style, .. } | ViewNode::ForEach { style, .. } = node {
-            let modifier = compose_modifier_chain(Some(base.clone()), style.as_ref())
-                .unwrap_or_else(|| base.clone());
-            let inner = compose_node(node, indent + 1, scopes);
-            let out = format!("{pad}Column(modifier = {modifier}) {{\n{inner}\n{pad}}}");
-            return compose_content_color_wrapper(out, style.as_ref(), indent);
+    let mut base_modifier = match layout {
+        ChildLayout::Modified(base) => {
+            if let ViewNode::If { style, .. } | ViewNode::ForEach { style, .. } = node {
+                let modifier = compose_modifier_chain(Some(base.to_string()), style.as_ref())
+                    .unwrap_or_else(|| base.to_string());
+                let inner = compose_node(node, indent + 1, scopes);
+                let out = format!("{pad}Column(modifier = {modifier}) {{\n{inner}\n{pad}}}");
+                return compose_content_color_wrapper(out, style.as_ref(), indent);
+            }
+            Some(base.to_string())
         }
-    }
-    let on_long_press = match node {
-        ViewNode::Stack { on_long_press, .. }
-        | ViewNode::Scroll { on_long_press, .. }
-        | ViewNode::Button { on_long_press, .. }
-        | ViewNode::Toggle { on_long_press, .. }
-        | ViewNode::Image { on_long_press, .. }
-        | ViewNode::ListItem { on_long_press, .. } => on_long_press.as_deref(),
+        _ if matches!(node, ViewNode::If { .. } | ViewNode::ForEach { .. }) => None,
+        ChildLayout::Plain | ChildLayout::Stack(_) | ChildLayout::InsetCardContent => None,
+        ChildLayout::FlowRow(alignment) => Some(format!("Modifier.align({alignment})")),
+        ChildLayout::InsetGroup => return compose_inset_group(node, indent, scopes),
+        ChildLayout::InsetRow => {
+            let row = compose_inset_row(node, indent, ChildLayout::Plain, scopes);
+            return format!(
+                "{pad}if (__crepusHasRow) {INSET_DIVIDER}\n{pad}__crepusHasRow = true\n{row}"
+            );
+        }
+    };
+    let title = match node {
+        ViewNode::Stack {
+            header,
+            header_bind,
+            header_scope_depth,
+            style,
+            ..
+        } => {
+            if !matches!(layout, ChildLayout::InsetCardContent) {
+                base_modifier = compose_visibility(base_modifier, style.as_ref());
+            }
+            KOTLIN.header_text(
+                header.as_deref(),
+                header_bind.as_deref(),
+                *header_scope_depth,
+                scopes,
+            )
+        }
         _ => None,
     };
-    let gesture_modifier = on_long_press.map(|action| {
-        let control = if matches!(node, ViewNode::Button { .. } | ViewNode::Toggle { .. }) {
-            ", true"
-        } else {
-            ""
-        };
-        format!(
-            "{}.crepusLongPress(\"{}\"{control})",
-            base_modifier.as_deref().unwrap_or("Modifier"),
-            KOTLIN.escape(action)
-        )
-    });
-    let base_modifier = gesture_modifier.clone().or(base_modifier);
+    // A parent-scope modifier (notably FlowRowScope.align) must stay on the outer layout.
+    let title_modifier = title.as_ref().and_then(|_| base_modifier.take());
+    let base_modifier = compose_gesture_modifier(node, base_modifier, scopes);
     match node {
         ViewNode::Text {
             content,
@@ -133,7 +230,7 @@ fn compose_node_with_base(
             ..
         } => {
             let args = compose_text_args_with_base(style.as_ref(), base_modifier.clone());
-            let text = KOTLIN.text_content(content, bind.as_deref(), scopes);
+            let text = KOTLIN.text_content(content, bind.as_deref(), style.as_ref(), scopes);
             format!("{pad}Text({text}{args})")
         }
         ViewNode::If {
@@ -143,9 +240,9 @@ fn compose_node_with_base(
             ..
         } => {
             let condition = KOTLIN.model_bool(condition, scopes);
-            let then_inner = compose_children(then_children, indent + 1, scopes);
+            let then_inner = layout.children(then_children, indent + 1, scopes);
             if let Some(else_children) = else_children {
-                let else_inner = compose_children(else_children, indent + 1, scopes);
+                let else_inner = layout.children(else_children, indent + 1, scopes);
                 format!("{pad}if ({condition}) {{\n{then_inner}\n{pad}}} else {{\n{else_inner}\n{pad}}}")
             } else {
                 format!("{pad}if ({condition}) {{\n{then_inner}\n{pad}}}")
@@ -156,22 +253,11 @@ fn compose_node_with_base(
             item_name,
             item_body,
             ..
-        } => {
-            let binding = KOTLIN.loop_binding(item_name, scopes);
-            let item_var = &binding.variable;
-            let index_var =
-                KOTLIN.identifier(&format!("{}__crepusIndex", item_var.trim_matches('`')));
-            let items = KOTLIN.model_items(bind, scopes);
-            let path_var = KOTLIN.binding_path_var(item_var);
-            let path = KOTLIN.binding_path(bind, scopes);
-            let mut child_scopes = scopes.to_vec();
-            child_scopes.push(binding.clone());
-            let inner = compose_children(item_body, indent + 1, &child_scopes);
-            format!("{pad}{items}.forEachIndexed {{ {index_var}, {item_var} ->\n{}val {path_var} = {path} + \".\" + {index_var}.toString()\n{inner}\n{pad}}}", indent_str(indent + 1))
-        }
+        } => compose_for_each(bind, item_name, item_body, indent, scopes, layout),
         ViewNode::Stack {
             axis,
             spacing,
+            align_items,
             justify_content,
             style,
             children,
@@ -185,7 +271,7 @@ fn compose_node_with_base(
                 (StackAxis::Column, _) => "Column",
             };
             let mut args = Vec::new();
-            if let Some(modifier) = compose_modifier_chain(base_modifier, style.as_ref()) {
+            if let Some(modifier) = compose_surface_modifier(base_modifier, style.as_ref(), None) {
                 args.push(format!("modifier = {modifier}"));
             }
             let spacing = finite_opt(*spacing).unwrap_or(8.0);
@@ -197,31 +283,72 @@ fn compose_node_with_base(
                 "{arrangement} = {}",
                 compose_arrangement(*axis, spacing, justify_content.as_deref())
             ));
+            // `items-*` aligns the children across the stack's axis.
+            let alignment = compose_stack_alignment(*axis, align_items.as_deref());
             if wrap {
                 args.push(format!(
                     "verticalArrangement = Arrangement.spacedBy({})",
                     compose_dp(spacing)
                 ));
+            } else if let Some(alignment) = alignment {
+                let parameter = match axis {
+                    StackAxis::Row => "verticalAlignment",
+                    StackAxis::Column => "horizontalAlignment",
+                };
+                args.push(format!("{parameter} = {alignment}"));
             }
             let args = args.join(", ");
-            let inner = compose_children(children, indent + 1, scopes);
+            let child_layout = if wrap {
+                // Foundation 1.7 exposes alignment on FlowRowScope, not FlowRow itself.
+                alignment.map_or(ChildLayout::Plain, ChildLayout::FlowRow)
+            } else {
+                ChildLayout::Stack(*axis)
+            };
+            let inner = child_layout.children(children, indent + 1, scopes);
             let out = format!("{pad}{view}({args}) {{\n{inner}\n{pad}}}");
-            compose_content_color_wrapper(out, style.as_ref(), indent)
+            compose_section(out, title, title_modifier, style.as_ref(), 14, indent)
         }
         ViewNode::Button {
             label,
             label_parts,
+            children,
             on_click,
             style,
             ..
         } => {
-            let modifier = compose_button_args(style.as_ref(), base_modifier);
-            let action = compose_action(on_click.as_deref());
-            format!(
-                "{pad}Button(onClick = {{ {action} }}{modifier}) {{\n{}Text({})\n{pad}}}",
-                indent_str(indent + 1),
-                KOTLIN.label_text(label, label_parts, scopes)
-            )
+            let action = KOTLIN.action(on_click.as_deref(), style.as_ref(), scopes);
+            // A button the template gives no background is a text button, as it is on iOS.
+            let text_button = style
+                .as_ref()
+                .and_then(|style| style.background_color.as_ref())
+                .is_none();
+            let view = if text_button { "TextButton" } else { "Button" };
+            let modifier = compose_button_args(style.as_ref(), base_modifier, text_button);
+            // Content the template placed inside the button is what it shows; a button
+            // of plain text shows that text. Only expand a sole child for a full-width
+            // button or a flexible spacer that pushes a tag to the right edge.
+            let content = if let [child] = children.as_slice() {
+                let full_width = style
+                    .as_ref()
+                    .is_some_and(|s| s.width == Some(-1.0) || s.max_width == Some(-1.0));
+                let flexible_row = matches!(child, ViewNode::Stack { axis: StackAxis::Row, children, .. }
+                    if children.iter().any(|node| matches!(node, ViewNode::Spacer { size: None, .. })));
+                let layout = if full_width || flexible_row {
+                    ChildLayout::Modified("Modifier.fillMaxWidth()")
+                } else {
+                    ChildLayout::Plain
+                };
+                compose_child(child, indent + 1, layout, scopes)
+            } else if children.is_empty() {
+                format!(
+                    "{}Text({})",
+                    indent_str(indent + 1),
+                    KOTLIN.label_text(label, label_parts, scopes)
+                )
+            } else {
+                compose_children(children, indent + 1, scopes)
+            };
+            format!("{pad}{view}(onClick = {{ {action} }}{modifier}) {{\n{content}\n{pad}}}")
         }
         ViewNode::Toggle {
             label,
@@ -239,21 +366,23 @@ fn compose_node_with_base(
             style,
             ..
         } => {
-            let modifier = if let Some(gesture) = gesture_modifier {
-                compose_modifier_chain(Some(gesture), style.as_ref())
-                    .map(|value| format!("(modifier = {value})"))
-                    .unwrap_or_default()
-            } else {
-                compose_modifier_call_args(base_modifier.clone(), style.as_ref())
-            };
+            let modifier = compose_modifier_call_args(base_modifier, style.as_ref());
             let checked_value = bind
                 .as_deref()
                 .map(|bind| compose_draft("Bool", bind, scopes))
                 .unwrap_or_else(|| bool_literal(*checked).to_string());
             let on_change = bind
                 .as_deref()
-                .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref()));
+                .map(|bind| {
+                    compose_change(
+                        on_change.as_deref(),
+                        bind,
+                        "JsonPrimitive(it)",
+                        style.as_ref(),
+                        scopes,
+                    )
+                })
+                .unwrap_or_else(|| KOTLIN.action(on_change.as_deref(), style.as_ref(), scopes));
             format!(
                 "{pad}Row{modifier} {{\n{}Text(\"{}\")\n{}Switch(checked = {checked_value}, onCheckedChange = {{ {on_change} }})\n{pad}}}",
                 indent_str(indent + 1),
@@ -305,8 +434,16 @@ fn compose_node_with_base(
                 .unwrap_or_else(|| format!("{value:?}f"));
             let on_value_change = bind
                 .as_deref()
-                .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref()));
+                .map(|bind| {
+                    compose_change(
+                        on_change.as_deref(),
+                        bind,
+                        "JsonPrimitive(it)",
+                        style.as_ref(),
+                        scopes,
+                    )
+                })
+                .unwrap_or_else(|| KOTLIN.action(on_change.as_deref(), style.as_ref(), scopes));
             format!(
                 "{pad}Column{modifier} {{\n{label}{}Slider(value = {slider_value}, onValueChange = {{ {on_value_change} }}, valueRange = {min:?}f..{max:?}f{steps})\n{pad}}}",
                 indent_str(indent + 1)
@@ -348,7 +485,7 @@ fn compose_node_with_base(
                 max: 1.0,
                 style: style.clone(),
             };
-            compose_node_with_base(&progress, indent, base_modifier, scopes)
+            compose_child(&progress, indent, layout, scopes)
         }
         ViewNode::Badge { label, style, .. } => {
             let args = compose_text_args_with_base(style.as_ref(), base_modifier.clone());
@@ -378,10 +515,19 @@ fn compose_node_with_base(
         ViewNode::Spacer { size, style } => {
             let base = compose_modifier_chain(base_modifier, style.as_ref())
                 .unwrap_or_else(|| "Modifier".to_string());
-            format!(
-                "{pad}Spacer(modifier = {base}.height({:?}.dp))",
-                nonnegative_opt(*size).unwrap_or(8.0)
-            )
+            // Only Row and Column scopes give an unsized spacer the free space.
+            match (layout, nonnegative_opt(*size)) {
+                (ChildLayout::Stack(_), None) => {
+                    format!("{pad}Spacer(modifier = {base}.weight(1f))")
+                }
+                (ChildLayout::Stack(StackAxis::Row), Some(size)) => {
+                    format!("{pad}Spacer(modifier = {base}.width({size:?}.dp))")
+                }
+                (_, size) => format!(
+                    "{pad}Spacer(modifier = {base}.height({:?}.dp))",
+                    size.unwrap_or(8.0)
+                ),
+            }
         }
         ViewNode::Dropzone {
             label,
@@ -407,8 +553,8 @@ fn compose_node_with_base(
             style,
             ..
         } => {
-            let modifier = compose_button_args(style.as_ref(), base_modifier);
-            let action = compose_action(on_pick.as_deref());
+            let modifier = compose_button_args(style.as_ref(), base_modifier, false);
+            let action = KOTLIN.action(on_pick.as_deref(), style.as_ref(), scopes);
             format!(
                 "{pad}Button(onClick = {{ {action} }}{modifier}) {{\n{}Text(\"{}\")\n{pad}}}",
                 indent_str(indent + 1),
@@ -471,7 +617,19 @@ fn compose_node_with_base(
             style,
             children,
         } => {
-            let modifier = compose_modifier_call_args(base_modifier.clone(), style.as_ref());
+            let inset =
+                style.as_ref().and_then(|style| style.list_style.as_deref()) == Some("inset");
+            let list_modifier = compose_modifier_chain(base_modifier.clone(), style.as_ref())
+                .unwrap_or_else(|| "Modifier".to_string());
+            let list_modifier = if inset {
+                format!("{list_modifier}.padding(horizontal = 16.dp)")
+            } else {
+                list_modifier
+            };
+            let modifier = format!(
+                "(modifier = {list_modifier}, verticalArrangement = Arrangement.spacedBy({}))",
+                if inset { "16.dp" } else { "0.dp" }
+            );
             let rows = children
                 .iter()
                 .enumerate()
@@ -487,6 +645,8 @@ fn compose_node_with_base(
                             indent_str(indent + 2),
                             indent_str(indent + 1)
                         )
+                    } else if inset {
+                        compose_child(child, indent + 1, ChildLayout::InsetGroup, scopes)
                     } else {
                         format!(
                             "{}item {{\n{}\n{}}}",
@@ -551,13 +711,18 @@ fn compose_node_with_base(
             ..
         } => {
             // Native setters expose edits; both actions follow one binding update.
-            let mut on_value_change =
-                compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes);
+            let mut on_value_change = compose_change(
+                on_change.as_deref(),
+                bind,
+                "JsonPrimitive(it)",
+                style.as_ref(),
+                scopes,
+            );
             if let Some(action) = on_input.as_deref() {
                 if !on_value_change.is_empty() {
                     on_value_change.push_str("; ");
                 }
-                on_value_change.push_str(&compose_action(Some(action)));
+                on_value_change.push_str(&KOTLIN.action(Some(action), style.as_ref(), scopes));
             }
             let modifier = compose_modifier_param(base_modifier.clone(), style.as_ref());
             let secure_arg = if *secure {
@@ -588,7 +753,9 @@ fn compose_node_with_base(
                         on_change.as_deref(),
                         bind,
                         &format!("JsonPrimitive(\"{}\")", KOTLIN.escape(&option.value)),
-                     scopes);
+                        style.as_ref(),
+                        scopes,
+                    );
                     format!(
                         "{}FilterChip(selected = {current} == \"{}\", onClick = {{ {click} }}, label = {{ Text(\"{}\") }})",
                         indent_str(indent + 1),
@@ -616,7 +783,9 @@ fn compose_node_with_base(
                         on_change.as_deref(),
                         bind,
                         &format!("JsonPrimitive(\"{}\")", KOTLIN.escape(&tab.value)),
-                     scopes);
+                        style.as_ref(),
+                        scopes,
+                    );
                     format!(
                         "{}NavigationBarItem(selected = {current} == \"{}\", onClick = {{ {click} }}, icon = {{}}, label = {{ Text(\"{}\") }})",
                         indent_str(indent + 3),
@@ -651,24 +820,44 @@ fn compose_node_with_base(
     }
 }
 
-fn compose_action(on_click: Option<&str>) -> String {
-    on_click
-        .map(|action| format!("CrepusActions.perform(\"{}\")", KOTLIN.escape(action)))
-        .unwrap_or_default()
+/// A loop over a model list. Each emitted child keeps its surrounding layout.
+fn compose_for_each(
+    bind: &str,
+    item_name: &str,
+    item_body: &[ViewNode],
+    indent: usize,
+    scopes: &[ScopeBinding],
+    layout: ChildLayout,
+) -> String {
+    let pad = indent_str(indent);
+    let binding = KOTLIN.loop_binding(item_name, scopes);
+    let item_var = &binding.variable;
+    let index_var = KOTLIN.identifier(&format!("{}__crepusIndex", item_var.trim_matches('`')));
+    let items = KOTLIN.model_items(bind, scopes);
+    let path_var = KOTLIN.binding_path_var(item_var);
+    let path = KOTLIN.binding_path(bind, scopes);
+    let mut child_scopes = scopes.to_vec();
+    child_scopes.push(binding.clone());
+    let inner = layout.children(item_body, indent + 1, &child_scopes);
+    format!(
+        "{pad}{items}.forEachIndexed {{ {index_var}, {item_var} ->\n{}val {path_var} = {path} + \".\" + {index_var}.toString()\n{inner}\n{pad}}}",
+        indent_str(indent + 1)
+    )
 }
 
 fn compose_change(
     on_change: Option<&str>,
     bind: &str,
     value: &str,
+    style: Option<&ViewStyle>,
     scopes: &[ScopeBinding],
 ) -> String {
     let bind = bind.trim();
     if bind.is_empty() {
-        return compose_action(on_change);
+        return KOTLIN.action(on_change, style, scopes);
     }
     let action = on_change
-        .map(|action| format!("\"{}\"", KOTLIN.escape(action)))
+        .map(|action| KOTLIN.handler_text(action, style, scopes))
         .unwrap_or_else(|| KOTLIN.null.to_string());
     format!(
         "CrepusActions.performChange({}, {}, {})",
@@ -678,11 +867,42 @@ fn compose_change(
     )
 }
 
+/// A section title sits above the styled content, but shares its visibility.
+fn compose_section(
+    content: String,
+    title: Option<String>,
+    title_modifier: Option<String>,
+    style: Option<&ViewStyle>,
+    title_size: u8,
+    indent: usize,
+) -> String {
+    let content = compose_content_color_wrapper(content, style, indent);
+    let Some(title) = title else {
+        return content;
+    };
+    let modifier = title_modifier
+        .map(|modifier| format!("modifier = {modifier}, "))
+        .unwrap_or_default();
+    let pad = indent_str(indent);
+    let inner = content
+        .lines()
+        .map(|line| format!("{}{line}", indent_str(1)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{pad}Column({modifier}verticalArrangement = Arrangement.spacedBy(8.dp)) {{\n{}Text({title}, fontSize = {title_size}.0.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)\n{inner}\n{pad}}}",
+        indent_str(indent + 1)
+    )
+}
+
 fn compose_content_color_wrapper(out: String, style: Option<&ViewStyle>, indent: usize) -> String {
-    let Some(color) = style
-        .and_then(|style| style.foreground_color.as_deref())
-        .map(compose_hex_argb)
-    else {
+    let Some(color) = style.and_then(|style| {
+        compose_adaptive_color(
+            style.foreground_color.as_deref(),
+            style.foreground_color_dark.as_deref(),
+            "LocalContentColor.current",
+        )
+    }) else {
         return out;
     };
     let pad = indent_str(indent);
@@ -692,16 +912,12 @@ fn compose_content_color_wrapper(out: String, style: Option<&ViewStyle>, indent:
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "{pad}CompositionLocalProvider(LocalContentColor provides Color(0x{color})) {{\n{inner}\n{pad}}}"
+        "{pad}CompositionLocalProvider(LocalContentColor provides {color}) {{\n{inner}\n{pad}}}"
     )
 }
 
 fn compose_children(children: &[ViewNode], indent: usize, scopes: &[ScopeBinding]) -> String {
-    children
-        .iter()
-        .map(|child| compose_node(child, indent, scopes))
-        .collect::<Vec<_>>()
-        .join("\n")
+    ChildLayout::Plain.children(children, indent, scopes)
 }
 
 fn compose_text_args_with_base(style: Option<&ViewStyle>, base: Option<String>) -> String {
@@ -728,8 +944,12 @@ fn compose_text_args_with_base(style: Option<&ViewStyle>, base: Option<String>) 
         if let Some(spacing) = finite_opt(style.letter_spacing) {
             args.push(format!("letterSpacing = {spacing:?}.sp"));
         }
-        if let Some(color) = &style.foreground_color {
-            args.push(format!("color = Color(0x{})", compose_hex_argb(color)));
+        if let Some(color) = compose_adaptive_color(
+            style.foreground_color.as_deref(),
+            style.foreground_color_dark.as_deref(),
+            "Color.Unspecified",
+        ) {
+            args.push(format!("color = {color}"));
         }
         if let Some(align) = compose_text_align(style.text_align.as_deref()) {
             args.push(format!("textAlign = {align}"));
@@ -783,12 +1003,18 @@ fn compose_modifier_param(base: Option<String>, style: Option<&ViewStyle>) -> St
         .unwrap_or_default()
 }
 
-fn compose_button_args(style: Option<&ViewStyle>, mut base: Option<String>) -> String {
+fn compose_button_args(
+    style: Option<&ViewStyle>,
+    mut base: Option<String>,
+    text_button: bool,
+) -> String {
     let mut args = Vec::new();
     if let Some(style) = style {
         let mut modifier_style = style.clone();
         modifier_style.background_color = None;
+        modifier_style.background_color_dark = None;
         modifier_style.foreground_color = None;
+        modifier_style.foreground_color_dark = None;
         modifier_style.padding = None;
         modifier_style.padding_horizontal = None;
         modifier_style.padding_vertical = None;
@@ -799,20 +1025,39 @@ fn compose_button_args(style: Option<&ViewStyle>, mut base: Option<String>) -> S
         if let Some(modifier) = compose_modifier_chain(base.take(), Some(&modifier_style)) {
             args.push(format!("modifier = {modifier}"));
         }
-        if style.background_color.is_some() || style.foreground_color.is_some() {
-            let container = style
-                .background_color
-                .as_deref()
-                .map(compose_hex_argb)
-                .unwrap_or_else(|| "FF6750A4".to_string());
-            let content = style
-                .foreground_color
-                .as_deref()
-                .map(compose_hex_argb)
-                .unwrap_or_else(|| "FFFFFFFF".to_string());
+        let factory = if text_button {
+            "textButtonColors"
+        } else {
+            "buttonColors"
+        };
+        let mut colors = Vec::new();
+        for (slot, light, dark) in [
+            (
+                "containerColor",
+                &style.background_color,
+                &style.background_color_dark,
+            ),
+            (
+                "contentColor",
+                &style.foreground_color,
+                &style.foreground_color_dark,
+            ),
+        ] {
+            if let Some(color) = compose_adaptive_color(
+                light.as_deref(),
+                dark.as_deref(),
+                &format!("ButtonDefaults.{factory}().{slot}"),
+            ) {
+                colors.push(format!("{slot} = {color}"));
+            }
+        }
+        if !colors.is_empty() {
             args.push(format!(
-                "colors = ButtonDefaults.buttonColors(containerColor = Color(0x{container}), contentColor = Color(0x{content}))"
+                "colors = ButtonDefaults.{factory}({})",
+                colors.join(", ")
             ));
+        }
+        if !text_button && !colors.is_empty() {
             args.push(
                 "elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp)"
                     .to_string(),
@@ -867,7 +1112,26 @@ fn compose_button_content_padding(style: &ViewStyle) -> Option<String> {
     None
 }
 
+fn compose_visibility(base: Option<String>, style: Option<&ViewStyle>) -> Option<String> {
+    if style.is_some_and(|style| style.hidden == Some(true)) {
+        Some(format!(
+            "{}.alpha(0f)",
+            base.as_deref().unwrap_or("Modifier")
+        ))
+    } else {
+        base
+    }
+}
+
 fn compose_modifier_chain(base: Option<String>, style: Option<&ViewStyle>) -> Option<String> {
+    compose_surface_modifier(compose_visibility(base, style), style, None)
+}
+
+fn compose_surface_modifier(
+    base: Option<String>,
+    style: Option<&ViewStyle>,
+    default_background: Option<&str>,
+) -> Option<String> {
     let mut modifier = base.unwrap_or_else(|| "Modifier".to_string());
     let mut used = modifier != "Modifier";
     if let Some(style) = style {
@@ -917,17 +1181,20 @@ fn compose_modifier_chain(base: Option<String>, style: Option<&ViewStyle>) -> Op
                 used = true;
             }
         }
-        if let Some(color) = &style.background_color {
+        let background = compose_adaptive_color(
+            style.background_color.as_deref(),
+            style.background_color_dark.as_deref(),
+            default_background.unwrap_or("Color.Transparent"),
+        )
+        .or_else(|| default_background.map(str::to_string));
+        if let Some(color) = background {
             if let Some(radius) = finite_opt(style.corner_radius) {
                 modifier.push_str(&format!(
                     ".clip(RoundedCornerShape({}))",
                     compose_dp(radius)
                 ));
             }
-            modifier.push_str(&format!(
-                ".background(Color(0x{}))",
-                compose_hex_argb(color)
-            ));
+            modifier.push_str(&format!(".background({color})"));
             used = true;
         }
         if let Some(width) = finite_opt(style.border_width) {
@@ -950,10 +1217,6 @@ fn compose_modifier_chain(base: Option<String>, style: Option<&ViewStyle>) -> Op
         }
         if let Some(opacity) = finite_opt(style.opacity) {
             modifier.push_str(&format!(".alpha({opacity:.3}f)"));
-            used = true;
-        }
-        if style.hidden == Some(true) {
-            modifier.push_str(".alpha(0f)");
             used = true;
         }
         let translate_x = finite_opt(style.translate_x);
@@ -1092,6 +1355,147 @@ fn compose_font_weight(weight: u16) -> &'static str {
     }
 }
 
+const INSET_DIVIDER: &str = "HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)";
+
+/// One row of an inset list on Compose, with the insets a list row keeps on iOS.
+fn compose_inset_row(
+    node: &ViewNode,
+    indent: usize,
+    layout: ChildLayout,
+    scopes: &[ScopeBinding],
+) -> String {
+    let pad = indent_str(indent);
+    let content = compose_child(node, indent + 1, layout, scopes);
+    format!("{pad}Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {{\n{content}\n{pad}}}")
+}
+
+/// One group of an inset list: its rows in a rounded card, separated by hairlines,
+/// under the stack's header.
+fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
+    let pad = indent_str(indent);
+    let (title, group_children, style) = match node {
+        ViewNode::Stack {
+            axis: StackAxis::Column,
+            spacing: None,
+            align_items: None,
+            justify_content: None,
+            header,
+            header_bind,
+            header_scope_depth,
+            style,
+            children,
+            ..
+        } => (
+            KOTLIN.header_text(
+                header.as_deref(),
+                header_bind.as_deref(),
+                *header_scope_depth,
+                scopes,
+            ),
+            Some(children.as_slice()),
+            style.as_ref(),
+        ),
+        ViewNode::Stack { style, .. }
+        | ViewNode::Text { style, .. }
+        | ViewNode::If { style, .. }
+        | ViewNode::ForEach { style, .. }
+        | ViewNode::Button { style, .. }
+        | ViewNode::Toggle { style, .. }
+        | ViewNode::Checkbox { style, .. }
+        | ViewNode::Slider { style, .. }
+        | ViewNode::Progress { style, .. }
+        | ViewNode::Meter { style, .. }
+        | ViewNode::Badge { style, .. }
+        | ViewNode::Divider { style, .. }
+        | ViewNode::Spacer { style, .. }
+        | ViewNode::Dropzone { style, .. }
+        | ViewNode::FilePicker { style, .. }
+        | ViewNode::Image { style, .. }
+        | ViewNode::Link { style, .. }
+        | ViewNode::WebView { style, .. }
+        | ViewNode::Scroll { style, .. }
+        | ViewNode::List { style, .. }
+        | ViewNode::ListItem { style, .. }
+        | ViewNode::SlotRotate { style, .. }
+        | ViewNode::Input { style, .. }
+        | ViewNode::Picker { style, .. }
+        | ViewNode::Tabs { style, .. } => (None, None, style.as_ref()),
+    };
+    // An explicit stack stays in one padded row. Only its visibility moves to the card.
+    let (group_style, gesture) = if group_children.is_some() {
+        (style, compose_gesture_modifier(node, None, scopes))
+    } else {
+        (None, None)
+    };
+    let (base, title_modifier) = if title.is_some() {
+        (gesture, compose_visibility(None, style))
+    } else {
+        (compose_visibility(gesture, style), None)
+    };
+    let mut card_style = group_style.cloned().unwrap_or_default();
+    card_style.corner_radius = finite_opt(card_style.corner_radius).or(Some(12.0));
+    let modifier = compose_surface_modifier(
+        base,
+        Some(&card_style),
+        Some("MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)"),
+    )
+    .unwrap_or_else(|| "Modifier".to_string());
+    let row_pad = indent_str(indent + 2);
+    let rows = match group_children {
+        // Unlike stacks, other nodes apply visibility in their own modifier chain.
+        None if !matches!(node, ViewNode::Stack { .. })
+            && style.is_some_and(|style| style.hidden == Some(true)) =>
+        {
+            let mut content = node.clone();
+            if let Some(style) = content.style_mut() {
+                style.hidden = None;
+            }
+            compose_inset_row(&content, indent + 2, ChildLayout::InsetCardContent, scopes)
+        }
+        None => compose_inset_row(node, indent + 2, ChildLayout::InsetCardContent, scopes),
+        Some(children)
+            if children
+                .iter()
+                .any(|child| matches!(child, ViewNode::If { .. } | ViewNode::ForEach { .. })) =>
+        {
+            // Every item of a loop is a row of its own. A skipped branch or an empty
+            // loop must not advance the divider position, even across sibling loops.
+            let rows = ChildLayout::InsetRow.children(children, indent + 2, scopes);
+            format!("{row_pad}var __crepusHasRow = false\n{rows}")
+        }
+        Some(children) => children
+            .iter()
+            .map(|child| compose_inset_row(child, indent + 2, ChildLayout::Plain, scopes))
+            .collect::<Vec<_>>()
+            .join(&format!("\n{row_pad}{INSET_DIVIDER}\n")),
+    };
+    let card_pad = indent_str(indent + 1);
+    let card = format!("{card_pad}Column(modifier = {modifier}) {{\n{rows}\n{card_pad}}}");
+    let group = compose_section(card, title, title_modifier, group_style, 12, indent + 1);
+    format!("{pad}item {{\n{group}\n{pad}}}")
+}
+
+/// A colour that follows the system appearance when the template names a dark variant.
+fn compose_adaptive_color(
+    light: Option<&str>,
+    dark: Option<&str>,
+    fallback: &str,
+) -> Option<String> {
+    match (light, dark) {
+        (Some(light), Some(dark)) => Some(format!(
+            "crepusColor(0x{}, 0x{})",
+            compose_hex_argb(light),
+            compose_hex_argb(dark)
+        )),
+        (Some(light), None) => Some(format!("Color(0x{})", compose_hex_argb(light))),
+        (None, Some(dark)) => Some(format!(
+            "if (isSystemInDarkTheme()) Color(0x{}) else {fallback}",
+            compose_hex_argb(dark)
+        )),
+        (None, None) => None,
+    }
+}
+
 fn compose_hex_argb(color: &str) -> String {
     let trimmed = color.trim_start_matches('#');
     match trimmed.len() {
@@ -1129,6 +1533,262 @@ fn compose_draft(kind: &str, bind: &str, scopes: &[ScopeBinding]) -> String {
         "CrepusStateStore.draft{kind}({}) {{ {fallback} }}",
         KOTLIN.binding_path(bind, scopes)
     )
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::generate_compose;
+    use crepuscularity_core::TemplateContext;
+
+    fn generated(template: &str) -> String {
+        let ir = crate::render_template_to_ir(template, &TemplateContext::new()).unwrap();
+        generate_compose(&ir, "Screen")
+    }
+
+    #[test]
+    fn flow_rows_align_each_emitted_child_in_the_flow_scope() {
+        for (class, alignment) in [
+            ("items-center", "CenterVertically"),
+            ("items-end", "Bottom"),
+        ] {
+            let output = generated(&format!(
+                "div flex-row flex-wrap {class} gap-2\n  span p-1 \"Label\"\n  if {{show}}\n    for tag in {{tags}}\n      span \"{{tag}}\"\n  section header=\"Title\"\n    span \"Body\""
+            ));
+            let flow = output
+                .lines()
+                .find(|line| line.trim_start().starts_with("FlowRow("))
+                .unwrap();
+            assert!(flow.contains("verticalArrangement = Arrangement.spacedBy(8.dp)"));
+            assert!(!flow.contains("verticalAlignment"), "{flow}");
+            let modifier = format!("Modifier.align(Alignment.{alignment})");
+            assert!(output.contains(&format!(
+                "Text(\"Label\", modifier = {modifier}.padding(4.dp)"
+            )));
+            assert!(output.contains(&format!(
+                "Column(modifier = {modifier}, verticalArrangement"
+            )));
+            assert_eq!(output.matches(&modifier).count(), 3, "{output}");
+        }
+        let row = generated("hstack items-center\n  span \"Label\"");
+        assert!(row.contains("verticalAlignment = Alignment.CenterVertically"));
+        assert!(!row.contains("Modifier.align("));
+    }
+
+    #[test]
+    fn hidden_sections_hide_the_title_but_style_only_the_body() {
+        for template in [
+            "div\n  section hidden m-1 p-2 bg-white header=\"Hidden\"\n    span \"Body\"",
+            "list inset\n  section hidden m-1 p-2 bg-white header=\"Hidden\"\n    span \"Body\"",
+        ] {
+            let output = generated(template);
+            let (before, body) = output.split_once("Text(\"Hidden\"").unwrap();
+            assert!(before.contains("Column(modifier = Modifier.alpha(0f), verticalArrangement"));
+            assert!(!before.contains(".background("));
+            assert!(body.contains("Column(modifier = Modifier.padding(4.dp)"));
+            assert!(body.contains(".background(Color(0xFFFFFFFF)).padding(8.dp)"));
+            assert_eq!(output.matches(".alpha(0f)").count(), 1);
+        }
+    }
+
+    #[test]
+    fn button_and_nested_long_presses_resolve_the_loop_item() {
+        let output = generated(concat!(
+            "for item in {items}\n",
+            "  button @click=\"tap:{item.id}\" @longpress=\"hold:{item.id}\"\n",
+            "    hstack @longpress=\"choose:{item.id}\"\n",
+            "      span \"{item.label}\""
+        ));
+        for action in ["hold", "choose"] {
+            assert!(output.contains(&format!(
+                ".crepusLongPress(\"{action}:\" + CrepusStateStore.text(\"item.id\", scopeName = \"item\", scope = "
+            )), "{output}");
+        }
+        assert!(
+            output.contains("CrepusActions.perform(\"tap:\" + CrepusStateStore.text(\"item.id\"")
+        );
+        assert!(!output.contains("{item.id}"));
+    }
+
+    #[test]
+    fn ordinary_button_labels_and_fixed_spacers_keep_their_intrinsic_width() {
+        let output = generated(concat!(
+            "hstack\n  button\n    span \"First\"\n  button\n    span \"Second\"\n",
+            "  button\n    hstack\n      spacer size=12\n      span \"Third\""
+        ));
+        assert!(output.contains("Text(\"First\")") && output.contains("Text(\"Second\")"));
+        assert!(output.contains("Spacer(modifier = Modifier.width(12.0.dp))"));
+        assert!(!output.contains(".fillMaxWidth()"));
+        let expanded = generated(concat!(
+            "div\n  button w-full\n    span \"Wide\"\n",
+            "  button\n    hstack\n      spacer\n      span \"Tag\""
+        ));
+        assert!(expanded.contains("Text(\"Wide\", modifier = Modifier.fillMaxWidth())"));
+        assert!(expanded.contains("Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement"));
+        assert!(expanded.contains("Spacer(modifier = Modifier.weight(1f))"));
+    }
+
+    #[test]
+    fn button_spacers_keep_the_nearest_stack_axis_through_loops_and_branches() {
+        let output = generated(concat!(
+            "button\n  hstack\n    span \"Label\"\n",
+            "    for item in {items}\n      if {item.visible}\n",
+            "        spacer size=12\n      else\n        spacer\n",
+            "      span \"{item.label}\"\n",
+            "    vstack\n      if {show}\n        spacer size=6\n      else\n        spacer"
+        ));
+        let spacers = output
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("Spacer("))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spacers,
+            [
+                "Spacer(modifier = Modifier.width(12.0.dp))",
+                "Spacer(modifier = Modifier.weight(1f))",
+                "Spacer(modifier = Modifier.height(6.0.dp))",
+                "Spacer(modifier = Modifier.weight(1f))",
+            ]
+        );
+    }
+
+    #[test]
+    fn dark_only_styles_use_each_light_appearance_default() {
+        let output = generated(concat!(
+            "div dark:text-red-500 dark:bg-black\n",
+            "  span dark:text-white \"Warning\"\n",
+            "  button dark:bg-white dark:text-black\n    \"Open\"\n",
+            "  button bg-white dark:text-black\n    \"Save\""
+        ));
+        for expected in [
+            "import androidx.compose.foundation.isSystemInDarkTheme",
+            "LocalContentColor provides if (isSystemInDarkTheme()) Color(0xFFFB2C36) else LocalContentColor.current",
+            ".background(if (isSystemInDarkTheme()) Color(0xFF000000) else Color.Transparent)",
+            "color = if (isSystemInDarkTheme()) Color(0xFFFFFFFF) else Color.Unspecified",
+            "ButtonDefaults.textButtonColors(containerColor = if (isSystemInDarkTheme()) Color(0xFFFFFFFF) else ButtonDefaults.textButtonColors().containerColor",
+            "contentColor = if (isSystemInDarkTheme()) Color(0xFF000000) else ButtonDefaults.textButtonColors().contentColor",
+            "contentColor = if (isSystemInDarkTheme()) Color(0xFF000000) else ButtonDefaults.buttonColors().contentColor",
+        ] {
+            assert!(output.contains(expected), "missing {expected}: {output}");
+        }
+        assert_eq!(output.matches(".background(").count(), 1);
+    }
+
+    #[test]
+    fn inset_lists_keep_horizontal_stacks_in_one_padded_row() {
+        let output =
+            generated("list inset\n  div flex-row items-center\n    span \"A\"\n    span \"B\"");
+        assert!(output.contains("Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically)"));
+        assert_eq!(output.matches("vertical = 10.dp").count(), 1);
+        assert!(!output.contains("HorizontalDivider("));
+    }
+
+    #[test]
+    fn inset_lists_keep_explicit_column_layout_inside_one_row() {
+        for (hint, layout) in [
+            ("gap-8", "verticalArrangement = Arrangement.spacedBy(32.dp)"),
+            ("items-end", "horizontalAlignment = Alignment.End"),
+            (
+                "justify-between",
+                "verticalArrangement = Arrangement.SpaceBetween",
+            ),
+        ] {
+            let output = generated(&format!(
+                "list inset\n  vstack {hint}\n    span \"A\"\n    span \"B\""
+            ));
+            assert!(output.contains(layout), "{output}");
+            assert_eq!(output.matches("vertical = 10.dp").count(), 1);
+            assert!(!output.contains("HorizontalDivider("));
+        }
+    }
+
+    #[test]
+    fn hidden_spaced_stack_hides_the_inset_card_but_keeps_its_own_layout() {
+        let output = generated(concat!(
+            "list inset\n  vstack hidden gap-8 bg-white p-2 @longpress=\"inspect\"\n",
+            "    span \"A\"\n    span \"B\""
+        ));
+        assert!(output.contains(concat!(
+            "Column(modifier = Modifier.alpha(0f).clip(RoundedCornerShape(12.dp))",
+            ".background(MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)))"
+        )));
+        assert!(output.contains(concat!(
+            "Column(modifier = Modifier.crepusLongPress(\"inspect\")",
+            ".background(Color(0xFFFFFFFF)).padding(8.dp), ",
+            "verticalArrangement = Arrangement.spacedBy(32.dp))"
+        )));
+        assert_eq!(output.matches(".alpha(0f)").count(), 1);
+        assert_eq!(output.matches(".crepusLongPress(\"inspect\")").count(), 1);
+        assert_eq!(output.matches("vertical = 10.dp").count(), 1);
+        assert!(!output.contains("HorizontalDivider("));
+    }
+
+    #[test]
+    fn non_stack_inset_rows_move_only_visibility_to_the_card() {
+        for (tag, content, expected_child) in [
+            ("button", "\"Sync\"", "Text(\"Sync\")"),
+            (
+                "span",
+                "bg-white p-2 \"Status\"",
+                "Text(\"Status\", modifier = Modifier.background(Color(0xFFFFFFFF)).padding(8.dp))",
+            ),
+        ] {
+            let visible = generated(&format!("list inset\n  {tag} {content}"));
+            let hidden = generated(&format!("list inset\n  {tag} hidden {content}"));
+            assert!(visible.contains(expected_child), "{visible}");
+            assert!(!visible.contains(".alpha(0f)"));
+            assert!(hidden.contains(concat!(
+                "Column(modifier = Modifier.alpha(0f).clip(RoundedCornerShape(12.dp))",
+                ".background(MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)))"
+            )));
+            assert_eq!(hidden.replacen(".alpha(0f)", "", 1), visible);
+        }
+    }
+
+    #[test]
+    fn inset_padding_and_dividers_follow_visible_rows_across_branches_and_loops() {
+        let output = generated(concat!(
+            "list inset\n  if {enabled}\n    section\n",
+            "      if {show}\n        span \"Optional\"\n",
+            "      for entry in {items}\n        if {entry.visible}\n          span \"{entry.label}\"\n",
+            "        else\n          span \"Fallback\"\n",
+            "      span \"After\""
+        ));
+        let lines = output.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        assert!(lines.contains("if (CrepusStateStore.bool(\"enabled\")) {\nitem {"));
+        assert!(lines.contains("var __crepusHasRow = false\nif (CrepusStateStore.bool(\"show\")) {\nif (__crepusHasRow)"));
+        assert!(
+            lines.contains("if (CrepusStateStore.bool(\"entry.visible\", scopeName = \"entry\"")
+        );
+        assert!(lines.contains("} else {\nif (__crepusHasRow)"));
+        assert_eq!(lines.matches("var __crepusHasRow = false").count(), 1);
+        assert_eq!(lines.matches("HorizontalDivider(").count(), 4);
+        assert_eq!(lines.matches(concat!(
+            "if (__crepusHasRow) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)\n",
+            "__crepusHasRow = true\nColumn(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp))"
+        )).count(), 4, "{lines}");
+    }
+
+    #[test]
+    fn inset_cards_retain_group_styles_and_scoped_gestures_below_the_header() {
+        let output = generated(concat!(
+            "list inset\n  for group in {groups}\n",
+            "    section header={group.title} text-red-500 dark:bg-black rounded-lg m-1 p-2 @longpress=\"inspect:{group.id}\"\n",
+            "      span \"One\"\n      span \"Two\""
+        ));
+        let (_, card) = output
+            .split_once("Text(CrepusStateStore.text(\"group.title\"")
+            .unwrap();
+        assert!(
+            card.contains("CompositionLocalProvider(LocalContentColor provides Color(0xFFFB2C36))")
+        );
+        assert!(card.contains("Column(modifier = Modifier.crepusLongPress(\"inspect:\" + CrepusStateStore.text(\"group.id\", scopeName = \"group\""));
+        assert!(card.contains(concat!(
+            ".padding(4.dp).clip(RoundedCornerShape(8.dp)).background(if (isSystemInDarkTheme()) ",
+            "Color(0xFF000000) else MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)).padding(8.dp)"
+        )));
+        assert_eq!(card.matches("HorizontalDivider(").count(), 1);
+    }
 }
 
 #[cfg(test)]

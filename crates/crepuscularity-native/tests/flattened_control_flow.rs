@@ -10,34 +10,32 @@ fn indent(source: &str) -> String {
         .join("\n")
 }
 
+// Control flow has no place among the children that only supply a label, so there it
+// is an error rather than a silent drop. A button's children are its content, where
+// control flow is kept (see `mobile_parity.rs`).
+
 #[test]
-fn flattened_labels_and_options_reject_unrepresentable_control_flow() {
+fn flattened_picker_options_reject_unrepresentable_control_flow() {
     for flow in [
         "if {true}\n  \"Visible\"",
         "for item in items\n  \"Row\"",
         "match {status}\n  \"one\" =>\n    \"Matched\"\n  _ =>\n    \"Other\"",
     ] {
-        for owner in ["button", "picker\n  option value=one"] {
-            let source = if owner == "button" {
-                format!("button\n{}", indent(flow))
-            } else {
-                format!("{owner}\n{}", indent(&indent(flow)))
-            };
-            let nested = if owner == "button" {
-                format!("button\n  span\n{}", indent(&indent(flow)))
-            } else {
-                format!("{owner}\n    span\n{}", indent(&indent(&indent(flow))))
-            };
-            for source in [source, nested] {
-                let error = render_template_to_ir_with_path(&source, &TemplateContext::new(), None)
-                    .expect_err(&format!("metadata control flow was dropped: {source}"));
-                assert!(
-                    error.to_string().contains(
-                        "View IR does not support control flow in metadata-only children"
-                    ),
-                    "{source}: {error}"
-                );
-            }
+        for source in [
+            format!("picker\n  option value=one\n{}", indent(&indent(flow))),
+            format!(
+                "picker\n  option value=one\n    span\n{}",
+                indent(&indent(&indent(flow)))
+            ),
+        ] {
+            let error = render_template_to_ir_with_path(&source, &TemplateContext::new(), None)
+                .expect_err(&format!("metadata control flow was dropped: {source}"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("View IR does not support control flow in metadata-only children"),
+                "{source}: {error}"
+            );
         }
     }
 }

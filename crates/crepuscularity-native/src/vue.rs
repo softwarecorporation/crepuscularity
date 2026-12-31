@@ -319,6 +319,7 @@ pub(crate) fn emit_node(node: &ViewNode, indent: usize, locals: &[LocalBinding])
             bind,
             style,
         } => {
+            let locals = crate::js_expr::text_locals(style.as_ref(), locals);
             let tag = crate::ir::html_tag(style.as_ref(), "span");
             format!(
                 "{pad}<{tag}{}>{}</{tag}>",
@@ -431,14 +432,19 @@ pub(crate) fn emit_node(node: &ViewNode, indent: usize, locals: &[LocalBinding])
             on_click,
             on_long_press,
             style,
+            children,
         } => format!(
             "{pad}<button type=\"button\"{}{}{}>{}</button>",
             class_attr(style.as_ref()),
             opt_on_click(on_click.as_ref()),
             opt_on_long_press(on_long_press.as_ref()),
-            label_expr(label_parts, locals, "scope?.")
-                .map(|expr| format!("{{{{ {} }}}}", html_text(&expr)))
-                .unwrap_or_else(|| literal_text(label))
+            if children.is_empty() {
+                label_expr(label_parts, locals, "scope?.")
+                    .map(|expr| format!("{{{{ {} }}}}", html_text(&expr)))
+                    .unwrap_or_else(|| literal_text(label))
+            } else {
+                format!("\n{}\n{pad}", emit_children(children, indent + 1, locals))
+            }
         ),
         ViewNode::Badge {
             label, tone, style, ..
@@ -969,6 +975,7 @@ mod tests {
     #[test]
     fn button_click_wired_to_handlers() {
         let node = ViewNode::Button {
+            children: Vec::new(),
             label_parts: Vec::new(),
             label: "Go".to_string(),
             on_click: Some("go".to_string()),
@@ -998,6 +1005,9 @@ mod tests {
     #[test]
     fn emits_stack_with_long_press() {
         let node = ViewNode::Stack {
+            header: None,
+            header_bind: None,
+            header_scope_depth: None,
             axis: crate::ir::StackAxis::Column,
             spacing: None,
             align_items: None,
@@ -1339,6 +1349,7 @@ mod tests {
             "{output}"
         );
         let button = ViewNode::Button {
+            children: Vec::new(),
             label: String::new(),
             label_parts: vec![crate::ir::LabelPart::Literal("&quot; <tag>".into())],
             on_click: None,

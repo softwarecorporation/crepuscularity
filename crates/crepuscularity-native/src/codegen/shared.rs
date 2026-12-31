@@ -1,3 +1,5 @@
+use crate::ir::{HandlerBinding, ViewNode, ViewStyle};
+
 #[derive(Debug, Clone)]
 pub(super) struct ScopeBinding {
     pub name: String,
@@ -197,9 +199,16 @@ impl LangSyntax {
         &self,
         content: &str,
         bind: Option<&str>,
+        style: Option<&crate::ir::ViewStyle>,
         scopes: &[ScopeBinding],
     ) -> String {
-        if let Some(bind) = bind {
+        if let Some(bind) =
+            bind.filter(|_| style.and_then(|s| s.native_text_snapshot) != Some(true))
+        {
+            let scopes = style
+                .and_then(|style| style.text_scope_depth)
+                .and_then(|depth| scopes.get(..depth))
+                .unwrap_or(scopes);
             if let Some(parts) = crepuscularity_core::text_binding::decode_text_binding(bind) {
                 let parts: Vec<_> = parts
                     .into_iter()
@@ -266,6 +275,107 @@ impl LangSyntax {
 
     pub(super) fn model_items(&self, expr: &str, scopes: &[ScopeBinding]) -> String {
         self.model("items", expr, scopes)
+    }
+
+    /// The title of a section: its literal text, or a model read of the bound path.
+    pub(super) fn header_text(
+        &self,
+        header: Option<&str>,
+        header_bind: Option<&str>,
+        scope_depth: Option<usize>,
+        scopes: &[ScopeBinding],
+    ) -> Option<String> {
+        let scopes = scope_depth
+            .and_then(|depth| scopes.get(..depth))
+            .unwrap_or(scopes);
+        header
+            .map(|header| format!("\"{}\"", self.escape(header)))
+            .or_else(|| header_bind.map(|bind| self.model_text(bind, scopes)))
+    }
+
+    /// A handler's text with every `{path}` read from the model, so a tap inside a loop
+    /// sends `choose:0` and not the literal `choose:{item.id}`.
+    pub(super) fn handler_text(
+        &self,
+        handler: &str,
+        style: Option<&ViewStyle>,
+        scopes: &[ScopeBinding],
+    ) -> String {
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        for (range, expr) in crate::scoped_expression::handler_paths(handler) {
+            let literal = &handler[offset..range.start];
+            offset = range.end;
+            if !literal.is_empty() {
+                parts.push(format!("\"{}\"", self.escape(literal)));
+            }
+            parts.push(match style.and_then(|s| s.handler_bindings.get(expr)) {
+                Some(HandlerBinding::Path { path, depth }) => {
+                    self.model_text(path, scopes.get(..*depth).unwrap_or(scopes))
+                }
+                Some(HandlerBinding::Literal { value }) => format!("\"{}\"", self.escape(value)),
+                None => self.model_text(expr, scopes),
+            });
+        }
+        let rest = &handler[offset..];
+        if !rest.is_empty() || parts.is_empty() {
+            parts.push(format!("\"{}\"", self.escape(rest)));
+        }
+        parts.join(" + ")
+    }
+
+    pub(super) fn action(
+        &self,
+        handler: Option<&str>,
+        style: Option<&ViewStyle>,
+        scopes: &[ScopeBinding],
+    ) -> String {
+        handler
+            .map(|action| {
+                format!(
+                    "CrepusActions.perform({})",
+                    self.handler_text(action, style, scopes)
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn long_press(&self, node: &ViewNode, scopes: &[ScopeBinding]) -> Option<String> {
+        match node {
+            ViewNode::Stack {
+                on_long_press,
+                style,
+                ..
+            }
+            | ViewNode::Scroll {
+                on_long_press,
+                style,
+                ..
+            }
+            | ViewNode::Button {
+                on_long_press,
+                style,
+                ..
+            }
+            | ViewNode::Toggle {
+                on_long_press,
+                style,
+                ..
+            }
+            | ViewNode::Image {
+                on_long_press,
+                style,
+                ..
+            }
+            | ViewNode::ListItem {
+                on_long_press,
+                style,
+                ..
+            } => on_long_press
+                .as_deref()
+                .map(|action| self.handler_text(action, style.as_ref(), scopes)),
+            _ => None,
+        }
     }
 }
 

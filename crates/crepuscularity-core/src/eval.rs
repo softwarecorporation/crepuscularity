@@ -48,6 +48,13 @@ enum Token {
 }
 
 fn tokenize(input: &str) -> Result<Vec<Token>, CrepusError> {
+    tokenize_with_variables(input, |_| {})
+}
+
+fn tokenize_with_variables(
+    input: &str,
+    mut visit: impl FnMut(std::ops::Range<usize>),
+) -> Result<Vec<Token>, CrepusError> {
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
     let len = bytes.len();
@@ -199,7 +206,12 @@ fn tokenize(input: &str) -> Result<Vec<Token>, CrepusError> {
                 "true" => Token::Bool(true),
                 "false" => Token::Bool(false),
                 "null" | "none" | "None" | "Null" => Token::Null,
-                _ => Token::Ident(word.to_string()),
+                _ => {
+                    if !matches!(tokens.last(), Some(Token::Dot)) {
+                        visit(start..i);
+                    }
+                    Token::Ident(word.to_string())
+                }
             });
             continue;
         }
@@ -807,6 +819,13 @@ fn apply_property(val: &TemplateValue, prop: &str) -> Result<TemplateValue, &'st
 
 pub(crate) fn is_variable_name(name: &str) -> bool {
     matches!(tokenize(name).as_deref(), Ok([Token::Ident(identifier), Token::Eof]) if identifier == name)
+}
+
+/// Byte ranges of variable references, excluding property names and literal text.
+pub fn variable_ranges(expr: &str) -> Result<Vec<std::ops::Range<usize>>, CrepusError> {
+    let mut ranges = Vec::new();
+    tokenize_with_variables(expr, |range| ranges.push(range))?;
+    Ok(ranges)
 }
 
 /// Evaluate one literal operand without accepting names or compound expressions.

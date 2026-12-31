@@ -129,13 +129,38 @@ fn dispatch_change_json(action: &str, bind: &str, value_json: &str) -> String {
     result.to_string()
 }
 
+// Keep the wire payload keyed by the original binding, but update the same
+// document path that lookup_path reads. Repeated controls address existing rows.
+fn set_view_path(
+    mut current: &mut serde_json::Value,
+    path: &str,
+    value: &serde_json::Value,
+) -> bool {
+    if path.split('.').any(str::is_empty) || path.split('.').count() > 128 {
+        return false;
+    }
+    for segment in path.split('.') {
+        current = match current {
+            serde_json::Value::Object(map) => {
+                map.entry(segment).or_insert_with(|| serde_json::json!({}))
+            }
+            serde_json::Value::Array(rows) => {
+                let Some(row) = segment.parse::<usize>().ok().and_then(|i| rows.get_mut(i)) else {
+                    return false;
+                };
+                row
+            }
+            _ => return false,
+        };
+    }
+    current.clone_from(value);
+    true
+}
+
 fn merge_view_value(bind: &str, value: serde_json::Value) -> serde_json::Value {
     let mut state = lock_view_state();
-    if !state.is_object() {
-        *state = serde_json::json!({});
-    }
-    if let Some(map) = state.as_object_mut() {
-        map.insert(bind.to_string(), value.clone());
+    if !set_view_path(&mut state, bind, &value) {
+        return serde_json::json!({"ok": false, "action": "bind", "error": "invalid binding path"});
     }
     serde_json::json!({
         "ok": true,
@@ -840,27 +865,33 @@ fn copy_json_to_output(result: &str, output_ptr: *mut c_char, output_len: usize)
 }
 
 fn store_result_json(raw: &str) -> bool {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(value) => {
-            let mut state = lock_action_state();
-            state.last_error = parse_action_error(raw);
-            state.last_result = raw.to_string();
-            drop(state);
-            if let Some(fields) = value.get("value").and_then(|value| value.as_object()) {
-                let mut view_state = lock_view_state();
-                if !view_state.is_object() {
-                    *view_state = serde_json::json!({});
-                }
-                if let Some(map) = view_state.as_object_mut() {
-                    for (key, value) in fields {
-                        map.insert(key.clone(), value.clone());
-                    }
-                }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let mut result = raw.to_owned();
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
+        if let Some(fields) = value.get("value").and_then(serde_json::Value::as_object) {
+            let mut view_state = lock_view_state();
+            // A stale row must not commit the rest of a multi-field action.
+            let mut next = view_state.clone();
+            if fields
+                .iter()
+                .all(|(key, field)| set_view_path(&mut next, key, field))
+            {
+                *view_state = next;
+            } else {
+                result = serde_json::json!({
+                    "ok": false,
+                    "action": value.get("action").and_then(serde_json::Value::as_str).unwrap_or("bind"),
+                    "error": "invalid binding path",
+                }).to_string();
             }
-            true
         }
-        Err(_) => false,
     }
+    let mut state = lock_action_state();
+    state.last_error = parse_action_error(&result);
+    state.last_result = result;
+    true
 }
 
 fn eval_text(expr: &str, scope_name: Option<&str>, scope_json: Option<&str>) -> String {
@@ -1544,6 +1575,49 @@ mod tests {
         assert_eq!(result["ok"], true);
         assert_eq!(result["action"], "bind");
         assert_eq!(eval_text("setup_secret", None, None), "Smoke-Setup-2026");
+    }
+
+    #[test]
+    fn bound_edits_survive_a_scoped_row_refresh() {
+        let _guard = test_lock();
+        reset_action_state();
+        *lock_view_state() = serde_json::json!({
+            "rows": [{"name": "first"}, {"name": "second", "enabled": false}]
+        });
+
+        let bind = dispatch_change_json("", "profile.name", r#""Sam""#);
+        assert_eq!(eval_text("profile.name", None, None), "Sam");
+        assert!(store_result_json(&bind));
+        let change = dispatch_change_json("sync", "rows.1.enabled", "true");
+        let result: serde_json::Value = serde_json::from_str(&change).unwrap();
+        assert_eq!(result["state"]["lastPayload"], r#"{"rows.1.enabled":true}"#);
+        assert!(store_result_json(&change));
+        let rows: serde_json::Value =
+            serde_json::from_str(&eval_items_json("rows", None, None)).unwrap();
+        assert_eq!(rows[0], serde_json::json!({"name": "first"}));
+        assert_eq!(rows[1]["name"], "second");
+        assert!(eval_bool(
+            "row.enabled",
+            Some("row"),
+            Some(&rows[1].to_string())
+        ));
+        assert_eq!(eval_text("profile.name", None, None), "Sam");
+        assert!(lock_view_state().get("rows.1.enabled").is_none());
+
+        let stale = dispatch_change_json("sync", "rows.2.enabled", "false");
+        assert!(store_result_json(&stale));
+        {
+            let state = lock_action_state();
+            assert_eq!(state.last_error.as_deref(), Some("invalid binding path"));
+            let result: serde_json::Value = serde_json::from_str(&state.last_result).unwrap();
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["action"], "sync");
+            assert!(result.get("value").is_none());
+        }
+        assert_eq!(eval_number("syncCount", None, None), 1.0);
+        assert_eq!(eval_items_json("rows", None, None), rows.to_string());
+        assert!(store_result_json(&change));
+        assert!(lock_action_state().last_error.is_none());
     }
 
     #[test]

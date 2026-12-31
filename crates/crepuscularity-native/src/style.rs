@@ -1,7 +1,8 @@
 //! Maps Tailwind utility classes onto [`ViewStyle`] and stack alignment hints.
 //!
 //! Coverage targets Tailwind CSS v4. Skipped (no SwiftUI equivalent or irrelevant):
-//! breakpoints, dark-mode, hover/focus/active pseudo-classes,
+//! breakpoints, dark-mode variants other than the `dark:text-*` and `dark:bg-*`
+//! colours, hover/focus/active pseudo-classes,
 //! grid, transitions, animations.
 
 use crepuscularity_core::context::TemplateContext;
@@ -77,7 +78,11 @@ fn parse_braced_expr(s: &str) -> (bool, &str) {
 // ── Main class appliers ──────────────────────────────────────────────────────
 
 fn apply_layout_class(hints: &mut StackLayoutHints, class: &str, ctx: Option<&TemplateContext>) {
-    // Skip pseudo-class variants
+    // Skip pseudo-class variants; only the `dark:` variant has a slot in the IR.
+    if let Some(variant) = class.strip_prefix("dark:") {
+        apply_dark_variant(&mut hints.style, variant);
+        return;
+    }
     if class.contains(':') {
         return;
     }
@@ -414,6 +419,22 @@ fn apply_layout_class(hints: &mut StackLayoutHints, class: &str, ctx: Option<&Te
 
     // Fall through to text/typography (text-color, font-size, etc.)
     apply_presentation_class(s, class, ctx);
+}
+
+/// `dark:text-*` and `dark:bg-*` name the colours a shell uses under a dark
+/// appearance. Other `dark:` variants have no slot in the IR.
+fn apply_dark_variant(s: &mut ViewStyle, variant: &str) {
+    for (prefix, slot) in [
+        ("text-", &mut s.foreground_color_dark),
+        ("bg-", &mut s.background_color_dark),
+    ] {
+        if let Some(hex) = variant
+            .strip_prefix(prefix)
+            .and_then(|rest| resolve_css_color(rest).or_else(|| resolve_arbitrary_css_color(rest)))
+        {
+            *slot = Some(hex);
+        }
+    }
 }
 
 /// Class families that apply to any element. Both entry points route through

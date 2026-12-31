@@ -162,7 +162,9 @@ public struct CrepusGeneratedView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(24)
             .background(Color(red: 0.063, green: 0.086, blue: 0.141, opacity: 1.000))
-        .contentShape(Rectangle())
-        .onTapGesture { CrepusActions.dismissKeyboard() }
+        .background {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { CrepusActions.dismissKeyboard() }
+        }
     }
 }

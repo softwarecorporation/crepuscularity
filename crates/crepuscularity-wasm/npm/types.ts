@@ -17,6 +17,12 @@ export type LabelPart =
   | { kind: "expr"; value: string };
 
 export interface ViewStyle {
+  textScopeDepth?: number;
+  nativeTextSnapshot?: boolean;
+  handlerBindings?: Record<string,
+    | { kind: "path"; path: string; depth: number }
+    | { kind: "literal"; value: string }
+  >;
   htmlTag?: string;
   htmlDisplayContents?: boolean;
   htmlFor?: string;
@@ -72,6 +78,8 @@ export interface ViewStyle {
 
   foregroundColor?: string;
   backgroundColor?: string;
+  foregroundColorDark?: string;
+  backgroundColorDark?: string;
 
   cornerRadius?: number;
   borderWidth?: number;
@@ -117,6 +125,7 @@ export interface ViewStyle {
 
   objectFit?: string;
   objectPosition?: string;
+  listStyle?: string;
 }
 
 interface Styled {
@@ -144,6 +153,9 @@ export type ViewNode =
       alignItems?: string;
       justifyContent?: string;
       onLongPress?: string;
+      header?: string;
+      headerBind?: string;
+      headerScopeDepth?: number;
       children: ViewNode[];
     } & Styled)
   | ({
@@ -152,6 +164,7 @@ export type ViewNode =
       labelParts?: LabelPart[];
       onClick?: string;
       onLongPress?: string;
+      children?: ViewNode[];
     } & Styled)
   | ({
       kind: "toggle";

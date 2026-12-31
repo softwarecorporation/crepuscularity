@@ -1,6 +1,6 @@
 # Native Shells
 
-**Also:** [Documentation home](README.md) · [DSL](dsl.md) · [Components](components.md) · [CLI](cli.md) · [Polyglot plugins](polyglot.md)
+**Also:** [Documentation home](README.md) · [DSL](dsl.md) · [Components](components.md) · [CLI](cli.md) · [Polyglot plugins](polyglot.md) · [View IR component map](view-ir-component-map.md)
 
 Crepuscularity can target native mobile platforms through **View IR** (Intermediate Representation), enabling code sharing between iOS (SwiftUI) and Android (Jetpack Compose) applications.
 

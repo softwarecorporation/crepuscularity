@@ -306,7 +306,7 @@ fn codegen_swiftui_emits_standalone_view_source() {
     assert!(source.contains("#if canImport(UIKit)"));
     assert!(source.contains("#if canImport(AppKit)"));
     assert!(source.contains("public enum CrepusActions"));
-    assert!(source.contains("public static var dispatch: (String) -> String"));
+    assert!(source.contains("public static var dispatch: @Sendable (String) -> String"));
     assert!(source.contains("public static func perform(_ action: String)"));
     assert!(source.contains("public static func dismissKeyboard()"));
     assert!(source.contains("UIApplication.shared.sendAction"));
@@ -317,7 +317,10 @@ fn codegen_swiftui_emits_standalone_view_source() {
     assert!(!source.contains("knownActions"));
     assert!(source.contains("public struct HelloScreen: View"));
     assert!(source.contains("VStack(alignment: .leading, spacing: 16.0)"));
-    assert!(source.contains(".onTapGesture { CrepusActions.dismissKeyboard() }"));
+    // A tap recognizer on the root view consumes List row actions on iOS.
+    assert!(source.contains(
+        ".background {\n            Color.clear.contentShape(Rectangle())\n                .onTapGesture { CrepusActions.dismissKeyboard() }"
+    ));
     assert!(source.contains("Text(\"Hello Ada\")"));
     assert!(source.contains(".fontWeight(.bold)"));
     assert!(source.contains("Color(red:"));
@@ -531,7 +534,10 @@ fn empty_bound_element_renders_dynamic_text() {
 fn compose_codegen_does_not_emit_malformed_hex_as_source() {
     let mut ir = render_template_to_ir("div bg-red-500", &TemplateContext::new()).unwrap();
     if let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &mut ir.root[0]
     {
         style.background_color = Some("#zzzzzz".into());
@@ -2403,6 +2409,8 @@ fn button_labels_evaluate_attributes_and_fall_back_to_children() {
     ctx.set("caption", " Save ");
     for (template, expected) in [
         ("button label={caption}\n  \"Fallback\"", "Save"),
+        ("button label={caption}\n  span \"Fallback\"", "Save"),
+        ("button label=\"Save\"\n  span \"Fallback\"", "Save"),
         ("button label=\" \"\n  \"Fallback\"", "Fallback"),
         ("button\n  \"Fallback\"", "Fallback"),
     ] {
@@ -2415,7 +2423,15 @@ fn button_labels_evaluate_attributes_and_fall_back_to_children() {
         let compose = generate_native_source(&ir, NativeCodegenTarget::Compose, "LabeledButton");
         assert!(swift.contains(&format!("Text(\"{expected}\")")));
         assert!(compose.contains(&format!("Text(\"{expected}\")")));
+        if expected == "Save" {
+            assert!(!swift.contains("Fallback"));
+            assert!(!compose.contains("Fallback"));
+        }
     }
+    let ir = render_template_to_ir("button label=\" \"\n  span \"Fallback\"", &ctx).unwrap();
+    assert!(
+        matches!(&ir.root[0], crate::ViewNode::Button { children, .. } if !children.is_empty())
+    );
     assert!(render_template_to_ir("button label={1 +}", &ctx).is_err());
 }
 
@@ -2712,7 +2728,11 @@ fn native_style_codegen_omits_nonfinite_numeric_hints() {
                 ..Default::default()
             });
             if let crate::ViewNode::Stack {
-                children, style, ..
+                header: None,
+                header_bind: None,
+                children,
+                style,
+                ..
             } = &mut ir.root[0]
             {
                 *children[0].style_mut() = style.clone();
@@ -2936,7 +2956,10 @@ fn native_padding_classes_ignore_invalid_negative_overrides() {
     let ir =
         render_template_to_ir("div p-4 p-[-2px] pl-[1.25px]", &TemplateContext::new()).unwrap();
     let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &ir.root[0]
     else {
         panic!("expected styled stack");
@@ -3008,7 +3031,10 @@ fn native_standard_negative_margin_classes_lower_with_signed_values() {
     let ir =
         render_template_to_ir("div -m-4 -mx-2 -mt-px -mr-[-2px]", &TemplateContext::new()).unwrap();
     let crate::ViewNode::Stack {
-        style: Some(style), ..
+        header: None,
+        header_bind: None,
+        style: Some(style),
+        ..
     } = &ir.root[0]
     else {
         panic!("expected styled stack");

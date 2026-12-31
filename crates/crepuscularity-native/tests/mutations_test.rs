@@ -19,6 +19,7 @@ fn text_with_style(content: &str, style: ViewStyle) -> ViewNode {
 
 fn button(label: &str) -> ViewNode {
     ViewNode::Button {
+        children: Vec::new(),
         label: label.to_string(),
         label_parts: vec![],
         on_click: None,

@@ -45,7 +45,10 @@ fn nested_declarations_keep_ordered_snapshots_and_do_not_leak() {
     assert!(text(&children[0]).1.is_some());
     assert_eq!(text(&children[1]), ("After Local", None));
     let ViewNode::Stack {
-        children: nested, ..
+        header: None,
+        header_bind: None,
+        children: nested,
+        ..
     } = &children[2]
     else {
         panic!("expected nested stack")

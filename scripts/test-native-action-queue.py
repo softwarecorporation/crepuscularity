@@ -4,8 +4,8 @@
 Swift removes only unrelated model/keyboard collaborators; queue/perform remain
 extracted verbatim. Kotlin stubs Handler's main-post queue and unrelated JSON/FFI
 collaborators, not the executor. This does not emulate full native UI lifecycles.
-Only generator queues are covered: current checked-in shell snapshots are
-synchronous, and host routing/draft/picker APIs from the original PR are absent.
+Only generator queues are covered. The checked-in shell snapshots are synchronous,
+and this test does not exercise the host's routing, draft store or picker.
 Bound edits here check queue delivery, not serialization or state-store behavior.
 """
 import json
