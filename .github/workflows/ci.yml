@@ -271,7 +271,8 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o v.zip https://github.com/vlang/v/releases/download/0.5.1/v_macos_arm64.zip
           echo '226c96c63d8caa6909fc91a8026e8fbffa30264fec4dc0495b9e1536a98f6c7c  v.zip' | shasum -a 256 -c -
-          unzip -q v.zip
+          # macOS uses Clang. The bundled TinyCC symlinks fail on hosted runners.
+          unzip -q v.zip -x 'v/thirdparty/tcc/*'
           ./v/v version
           echo "$PWD/v" >> "$GITHUB_PATH"
 
