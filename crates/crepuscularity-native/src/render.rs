@@ -50,7 +50,7 @@ struct HeaderPath {
 struct RenderContext<'a> {
     template: &'a TemplateContext,
     header_paths: &'a HeaderPaths,
-    loop_depth: usize,
+    loop_names: &'a [&'a str],
     button_content: bool,
     caller: Option<&'a Self>,
 }
@@ -188,7 +188,7 @@ fn render_with_headers(
         &RenderContext {
             template,
             header_paths,
-            loop_depth: 0,
+            loop_names: &[],
             button_content: false,
             caller: None,
         },
@@ -254,7 +254,7 @@ fn render_nodes_list_inner(
                 &RenderContext {
                     template: &inner_ctx,
                     header_paths: &paths,
-                    loop_depth: ctx.loop_depth,
+                    loop_names: ctx.loop_names,
                     button_content: ctx.button_content,
                     caller: Some(&ctx),
                 },
@@ -310,15 +310,43 @@ fn button_text_binding(
     ctx: &RenderContext<'_>,
     style: &mut Option<ViewStyle>,
 ) -> Option<String> {
-    if !crate::scoped_expression::is_binding_path(expr) {
-        style.get_or_insert_default().native_text_snapshot = Some(true);
-        return Some(expr.trim().to_owned());
-    }
-    let binding = forwarded_header_path(ctx, expr)?;
+    let binding = if crate::scoped_expression::is_binding_path(expr) {
+        forwarded_header_path(ctx, expr)?
+    } else {
+        let mut path = String::new();
+        let mut offset = 0;
+        let mut loop_depth = 0;
+        let mut limit = ctx.loop_names.len();
+        // One text binding sees one prefix of the loop stack. It must include
+        // every origin and stop before a later loop shadows any of them.
+        for range in crepuscularity_core::eval::variable_ranges(expr).ok()? {
+            let origin = forwarded_header_path(ctx, &expr[range.clone()])?;
+            let root = origin.path.split('.').next()?;
+            loop_depth = loop_depth.max(origin.loop_depth);
+            if let Some(shadow) = ctx.loop_names[origin.loop_depth..]
+                .iter()
+                .position(|&n| n == root)
+            {
+                limit = limit.min(origin.loop_depth + shadow);
+            }
+            if loop_depth > limit {
+                return None;
+            }
+            path.push_str(&expr[offset..range.start]);
+            path.push_str(&origin.path);
+            offset = range.end;
+        }
+        path.push_str(&expr[offset..]);
+        HeaderPath {
+            path,
+            loop_depth,
+            native_snapshot: true,
+        }
+    };
     if binding.native_snapshot {
         style.get_or_insert_default().native_text_snapshot = Some(true);
     }
-    if binding.loop_depth < ctx.loop_depth {
+    if binding.loop_depth < ctx.loop_names.len() {
         style.get_or_insert_default().text_scope_depth = Some(binding.loop_depth);
     }
     Some(binding.path)
@@ -432,7 +460,7 @@ fn render_element(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
         for (_, expr) in crate::scoped_expression::handler_paths(&handler.handler) {
             let binding = match forwarded_header_path(ctx, expr) {
                 Some(origin) if !origin.native_snapshot => {
-                    if origin.path == expr && origin.loop_depth == ctx.loop_depth {
+                    if origin.path == expr && origin.loop_depth == ctx.loop_names.len() {
                         continue;
                     }
                     HandlerBinding::Path {
@@ -621,7 +649,7 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
                 &RenderContext {
                     template: caller_ctx,
                     header_paths: ctx.caller.map_or(&empty, |caller| caller.header_paths),
-                    loop_depth: ctx.loop_depth,
+                    loop_names: ctx.loop_names,
                     button_content: ctx.button_content,
                     caller: ctx.caller.and_then(|caller| caller.caller),
                 },
@@ -642,7 +670,7 @@ fn render_element_inner(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNod
     let header_scope_depth = header_bind
         .as_ref()
         .map(|binding| binding.loop_depth)
-        .filter(|&depth| depth < ctx.loop_depth);
+        .filter(|&depth| depth < ctx.loop_names.len());
     let header_bind = header_bind.map(|binding| binding.path);
     if let Some(scroll_axis) = scroll_axis {
         return Ok(ViewNode::Scroll {
@@ -1744,13 +1772,14 @@ fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
     crate::scoped_expression::validate_collection_expr(&block.iterator)?;
     let item_name = block.pattern.trim();
     // A runtime item shadows even a same-named prop for the duration of the body.
-    let loop_depth = ctx.loop_depth + 1;
+    let mut loop_names = ctx.loop_names.to_vec();
+    loop_names.push(item_name);
     let mut paths = ctx.header_paths.clone();
     paths.insert(
         item_name.to_owned(),
         Some(HeaderPath {
             path: item_name.to_owned(),
-            loop_depth,
+            loop_depth: loop_names.len(),
             native_snapshot: false,
         }),
     );
@@ -1761,7 +1790,7 @@ fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
             &block.body,
             &RenderContext {
                 header_paths: &paths,
-                loop_depth,
+                loop_names: &loop_names,
                 ..*ctx
             },
         )?,

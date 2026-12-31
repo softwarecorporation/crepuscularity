@@ -1373,7 +1373,7 @@ fn compose_inset_row(
 /// under the stack's header.
 fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> String {
     let pad = indent_str(indent);
-    let (title, group_children, stack_style) = match node {
+    let (title, group_children, style) = match node {
         ViewNode::Stack {
             axis: StackAxis::Column,
             spacing: None,
@@ -1395,19 +1395,42 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
             Some(children.as_slice()),
             style.as_ref(),
         ),
-        ViewNode::Stack { style, .. } => (None, None, style.as_ref()),
-        _ => (None, None, None),
+        ViewNode::Stack { style, .. }
+        | ViewNode::Text { style, .. }
+        | ViewNode::If { style, .. }
+        | ViewNode::ForEach { style, .. }
+        | ViewNode::Button { style, .. }
+        | ViewNode::Toggle { style, .. }
+        | ViewNode::Checkbox { style, .. }
+        | ViewNode::Slider { style, .. }
+        | ViewNode::Progress { style, .. }
+        | ViewNode::Meter { style, .. }
+        | ViewNode::Badge { style, .. }
+        | ViewNode::Divider { style, .. }
+        | ViewNode::Spacer { style, .. }
+        | ViewNode::Dropzone { style, .. }
+        | ViewNode::FilePicker { style, .. }
+        | ViewNode::Image { style, .. }
+        | ViewNode::Link { style, .. }
+        | ViewNode::WebView { style, .. }
+        | ViewNode::Scroll { style, .. }
+        | ViewNode::List { style, .. }
+        | ViewNode::ListItem { style, .. }
+        | ViewNode::SlotRotate { style, .. }
+        | ViewNode::Input { style, .. }
+        | ViewNode::Picker { style, .. }
+        | ViewNode::Tabs { style, .. } => (None, None, style.as_ref()),
     };
     // An explicit stack stays in one padded row. Only its visibility moves to the card.
     let (group_style, gesture) = if group_children.is_some() {
-        (stack_style, compose_gesture_modifier(node, None, scopes))
+        (style, compose_gesture_modifier(node, None, scopes))
     } else {
         (None, None)
     };
     let (base, title_modifier) = if title.is_some() {
-        (gesture, compose_visibility(None, stack_style))
+        (gesture, compose_visibility(None, style))
     } else {
-        (compose_visibility(gesture, stack_style), None)
+        (compose_visibility(gesture, style), None)
     };
     let mut card_style = group_style.cloned().unwrap_or_default();
     card_style.corner_radius = finite_opt(card_style.corner_radius).or(Some(12.0));
@@ -1419,6 +1442,16 @@ fn compose_inset_group(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) 
     .unwrap_or_else(|| "Modifier".to_string());
     let row_pad = indent_str(indent + 2);
     let rows = match group_children {
+        // Unlike stacks, other nodes apply visibility in their own modifier chain.
+        None if !matches!(node, ViewNode::Stack { .. })
+            && style.is_some_and(|style| style.hidden == Some(true)) =>
+        {
+            let mut content = node.clone();
+            if let Some(style) = content.style_mut() {
+                style.hidden = None;
+            }
+            compose_inset_row(&content, indent + 2, ChildLayout::InsetCardContent, scopes)
+        }
         None => compose_inset_row(node, indent + 2, ChildLayout::InsetCardContent, scopes),
         Some(children)
             if children
@@ -1688,6 +1721,28 @@ mod layout_tests {
         assert_eq!(output.matches(".crepusLongPress(\"inspect\")").count(), 1);
         assert_eq!(output.matches("vertical = 10.dp").count(), 1);
         assert!(!output.contains("HorizontalDivider("));
+    }
+
+    #[test]
+    fn non_stack_inset_rows_move_only_visibility_to_the_card() {
+        for (tag, content, expected_child) in [
+            ("button", "\"Sync\"", "Text(\"Sync\")"),
+            (
+                "span",
+                "bg-white p-2 \"Status\"",
+                "Text(\"Status\", modifier = Modifier.background(Color(0xFFFFFFFF)).padding(8.dp))",
+            ),
+        ] {
+            let visible = generated(&format!("list inset\n  {tag} {content}"));
+            let hidden = generated(&format!("list inset\n  {tag} hidden {content}"));
+            assert!(visible.contains(expected_child), "{visible}");
+            assert!(!visible.contains(".alpha(0f)"));
+            assert!(hidden.contains(concat!(
+                "Column(modifier = Modifier.alpha(0f).clip(RoundedCornerShape(12.dp))",
+                ".background(MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)))"
+            )));
+            assert_eq!(hidden.replacen(".alpha(0f)", "", 1), visible);
+        }
     }
 
     #[test]

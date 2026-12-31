@@ -355,6 +355,69 @@ fn compound_button_text_uses_the_native_snapshot_and_live_web_expression() {
 }
 
 #[test]
+fn compound_button_text_keeps_local_values_and_forwards_live_roots() {
+    let files = std::collections::HashMap::from([
+        (
+            "main.crepus".into(),
+            "include card.crepus name=\"Ada\" person={user}".into(),
+        ),
+        (
+            "card.crepus".into(),
+            concat!(
+                "button\n",
+                "  span \"Tag\"\n",
+                "  {name + '!'}\n",
+                "  span \"{person.name + ' name'}\"\n",
+                "  {person.name + name}",
+            )
+            .into(),
+        ),
+    ]);
+    let mut ctx = TemplateContext::new();
+    ctx.set("name", "Root");
+    let mut user = TemplateContext::new();
+    user.set("name", "Grace");
+    ctx.set("user", crepuscularity_core::TemplateValue::Scope(user));
+    let ir = crepuscularity_native::render_from_files(&files, "main.crepus", &ctx).unwrap();
+    let web = crepuscularity_native::emit_svelte_component(&ir);
+    assert!(web.contains("Ada!") && web.contains("GraceAda"), "{web}");
+    assert!(
+        web.contains("__crepusText(scope.user?.name + ' name')"),
+        "{web}"
+    );
+    assert!(
+        !web.contains("scope.name +") && !web.contains("scope.person"),
+        "{web}"
+    );
+}
+
+#[test]
+fn compound_button_text_uses_the_loop_that_provided_the_prop() {
+    let files = std::collections::HashMap::from([
+        (
+            "main.crepus".into(),
+            "for row in rows\n  include card.crepus outer={row} owner={user}".into(),
+        ),
+        (
+            "card.crepus".into(),
+            "for row in other\n  button\n    span \"Tag\"\n    {outer.title + owner.name}\n    {row.title + '!'}".into(),
+        ),
+    ]);
+    let ir =
+        crepuscularity_native::render_from_files(&files, "main.crepus", &TemplateContext::new())
+            .unwrap();
+    let web = crepuscularity_native::emit_svelte_component(&ir);
+    assert!(
+        web.contains("__crepusText(_crepusItem0?.title + scope.user?.name)"),
+        "{web}"
+    );
+    assert!(
+        web.contains("__crepusText(_crepusItem1?.title + '!')"),
+        "{web}"
+    );
+}
+
+#[test]
 fn structured_buttons_snapshot_computed_text_but_keep_object_fields_live() {
     let mut ctx = TemplateContext::new();
     ctx.set("name", "Ada");
