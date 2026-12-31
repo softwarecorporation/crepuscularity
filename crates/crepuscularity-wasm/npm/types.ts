@@ -18,6 +18,11 @@ export type LabelPart =
 
 export interface ViewStyle {
   textScopeDepth?: number;
+  nativeTextSnapshot?: boolean;
+  handlerBindings?: Record<string,
+    | { kind: "path"; path: string; depth: number }
+    | { kind: "literal"; value: string }
+  >;
   htmlTag?: string;
   htmlDisplayContents?: boolean;
   htmlFor?: string;

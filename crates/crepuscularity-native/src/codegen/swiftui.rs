@@ -200,7 +200,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             style,
             ..
         } => {
-            let action = swiftui_action(on_click.as_deref(), scopes);
+            let action = SWIFT.action(on_click.as_deref(), style.as_ref(), scopes);
             // Content the template placed inside the button is its label view; a button
             // of plain text shows that text.
             let content = if children.is_empty() {
@@ -238,7 +238,13 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                     format!(
                         "Binding(get: {{ {} }}, set: {{ newValue in {} }})",
                         SWIFT.model_bool(bind, scopes),
-                        swiftui_change(on_change.as_deref(), bind, "newValue", scopes)
+                        swiftui_change(
+                            on_change.as_deref(),
+                            bind,
+                            "newValue",
+                            style.as_ref(),
+                            scopes
+                        )
                     )
                 })
                 .unwrap_or_else(|| {
@@ -246,7 +252,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                         format!(
                             "Binding(get: {{ {} }}, set: {{ _ in {} }})",
                             bool_literal(*checked),
-                            swiftui_action(on_change.as_deref(), scopes)
+                            SWIFT.action(on_change.as_deref(), style.as_ref(), scopes)
                         )
                     } else {
                         format!(".constant({})", bool_literal(*checked))
@@ -275,14 +281,14 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
                     format!(
                         "Binding(get: {{ Swift.min(Swift.max({}, {min:?}), {max:?}) }}, set: {{ newValue in {} }})",
                         SWIFT.model_number(bind, scopes),
-                        swiftui_change(on_change.as_deref(), bind, "newValue", scopes)
+                        swiftui_change(on_change.as_deref(), bind, "newValue", style.as_ref(), scopes)
                     )
                 })
                 .unwrap_or_else(|| {
                     if on_change.is_some() {
                         format!(
                             "Binding(get: {{ {value:?} }}, set: {{ _ in {} }})",
-                            swiftui_action(on_change.as_deref(), scopes)
+                            SWIFT.action(on_change.as_deref(), style.as_ref(), scopes)
                         )
                     } else {
                         format!(".constant({value:?})")
@@ -389,7 +395,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             style,
             ..
         } => {
-            let action = swiftui_action(on_pick.as_deref(), scopes);
+            let action = SWIFT.action(on_pick.as_deref(), style.as_ref(), scopes);
             let mut out = format!(
                 "{pad}Button(action: {{ {action} }}) {{\n{}Text(\"{}\")\n{pad}}}",
                 indent_str(indent + 1),
@@ -562,13 +568,18 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             ..
         } => {
             // Native setters expose edits; both actions follow one binding update.
-            let mut on_value_change =
-                swiftui_change(on_change.as_deref(), bind, "newValue", scopes);
+            let mut on_value_change = swiftui_change(
+                on_change.as_deref(),
+                bind,
+                "newValue",
+                style.as_ref(),
+                scopes,
+            );
             if let Some(action) = on_input.as_deref() {
                 if !on_value_change.is_empty() {
                     on_value_change.push_str("; ");
                 }
-                on_value_change.push_str(&swiftui_action(Some(action), scopes));
+                on_value_change.push_str(&SWIFT.action(Some(action), style.as_ref(), scopes));
             }
             // Directly supplied IR must not turn secure text into an unmasked editor.
             let mut out = if *multiline && !secure {
@@ -619,7 +630,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             let mut out = format!(
                 "{pad}Picker(\"\", selection: Binding(get: {{ {} }}, set: {{ newValue in {} }})) {{\n{rows}\n{pad}}}",
                 SWIFT.model_text(bind.trim(), scopes),
-                swiftui_change(on_change.as_deref(), bind, "newValue", scopes)
+                swiftui_change(on_change.as_deref(), bind, "newValue", style.as_ref(), scopes)
             );
             out.push('\n');
             out.push_str(&indent_str(indent));
@@ -663,7 +674,7 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             let mut out = format!(
                 "{pad}TabView(selection: Binding(get: {{ {} }}, set: {{ newValue in {} }})) {{\n{rows}\n{pad}}}",
                 SWIFT.model_text(bind.trim(), scopes),
-                swiftui_change(on_change.as_deref(), bind, "newValue", scopes)
+                swiftui_change(on_change.as_deref(), bind, "newValue", style.as_ref(), scopes)
             );
             swiftui_style(&mut out, style.as_ref(), false, indent);
             if first.is_empty() {
@@ -672,47 +683,27 @@ fn swiftui_node(node: &ViewNode, indent: usize, scopes: &[ScopeBinding]) -> Stri
             out
         }
     };
-    let on_long_press = match node {
-        ViewNode::Stack { on_long_press, .. }
-        | ViewNode::Scroll { on_long_press, .. }
-        | ViewNode::Button { on_long_press, .. }
-        | ViewNode::Toggle { on_long_press, .. }
-        | ViewNode::Image { on_long_press, .. }
-        | ViewNode::ListItem { on_long_press, .. } => on_long_press.as_deref(),
-        _ => None,
-    };
-    if let Some(action) = on_long_press {
+    if let Some(action) = SWIFT.long_press(node, scopes) {
         out.push_str(&format!(
-            "\n{pad}.highPriorityGesture(LongPressGesture().onEnded {{ _ in {} }})",
-            swiftui_action(Some(action), scopes)
+            "\n{pad}.highPriorityGesture(LongPressGesture().onEnded {{ _ in CrepusActions.perform({action}) }})"
         ));
     }
     out
-}
-
-fn swiftui_action(on_click: Option<&str>, scopes: &[ScopeBinding]) -> String {
-    on_click
-        .map(|action| {
-            format!(
-                "CrepusActions.perform({})",
-                SWIFT.handler_text(action, scopes)
-            )
-        })
-        .unwrap_or_default()
 }
 
 fn swiftui_change(
     on_change: Option<&str>,
     bind: &str,
     value: &str,
+    style: Option<&ViewStyle>,
     scopes: &[ScopeBinding],
 ) -> String {
     let bind = bind.trim();
     if bind.is_empty() {
-        return swiftui_action(on_change, scopes);
+        return SWIFT.action(on_change, style, scopes);
     }
     let action = on_change
-        .map(|action| format!("\"{}\"", SWIFT.escape(action)))
+        .map(|action| SWIFT.handler_text(action, style, scopes))
         .unwrap_or_else(|| SWIFT.null.to_string());
     format!(
         "CrepusActions.performChange({}, bind: {}, value: {})",

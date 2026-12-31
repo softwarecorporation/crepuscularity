@@ -318,6 +318,7 @@ fn emit_text_and_media_node(
             bind,
             style,
         } => {
+            let locals = crate::js_expr::text_locals(style.as_ref(), locals);
             let tag = crate::ir::html_tag(style.as_ref(), "span");
             let body = match bind {
                 Some(b) => format!("{{{}}}", text_expr(b, locals, "scope().")),

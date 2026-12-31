@@ -360,6 +360,7 @@ fn emit_jsx_node(node: &ViewNode, indent: usize, locals: &[LocalBinding]) -> Str
             bind,
             style,
         } => {
+            let locals = crate::js_expr::text_locals(style.as_ref(), locals);
             let body = match bind {
                 Some(b) => format!("{{{}}}", text_expr(b, locals, "scope.")),
                 None => jsx_text(content),

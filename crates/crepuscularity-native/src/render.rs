@@ -11,8 +11,8 @@ use crepuscularity_core::CrepusError;
 
 use crate::include_expand;
 use crate::ir::{
-    LabelPart, PickerOption, StackAxis, TabItem, ViewIr, ViewNode, ViewStyle, HTML_INPUT_TYPES,
-    IR_VERSION,
+    HandlerBinding, LabelPart, PickerOption, StackAxis, TabItem, ViewIr, ViewNode, ViewStyle,
+    HTML_INPUT_TYPES, IR_VERSION,
 };
 use crate::style;
 
@@ -43,6 +43,7 @@ type HeaderPaths = HashMap<String, Option<HeaderPath>>;
 struct HeaderPath {
     path: String,
     loop_depth: usize,
+    native_snapshot: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -72,14 +73,17 @@ fn forwarded_header_path(ctx: &RenderContext<'_>, expr: &str) -> Option<HeaderPa
     let local = ctx.header_paths.get(root);
     // The shell can read a field named `upper` on an object, but cannot
     // uppercase a string. A runtime loop item shadows any root snapshot.
+    let mut native_snapshot = false;
     if !matches!(local, Some(Some(base)) if base.loop_depth > 0) {
         let mut receiver = ctx.get(root);
         for part in parts {
             match receiver {
                 Some(TemplateValue::Scope(object)) => receiver = object.get(part),
                 None | Some(TemplateValue::Null) => break,
-                _ if crate::scoped_expression::is_computed_property(part) => return None,
-                _ => break,
+                _ => {
+                    native_snapshot = crate::scoped_expression::is_computed_property(part);
+                    break;
+                }
             }
         }
     }
@@ -87,10 +91,12 @@ fn forwarded_header_path(ctx: &RenderContext<'_>, expr: &str) -> Option<HeaderPa
         Some(base) => base.as_ref().map(|base| HeaderPath {
             path: format!("{}{}", base.path, &path[root.len()..]),
             loop_depth: base.loop_depth,
+            native_snapshot: base.native_snapshot || native_snapshot,
         }),
         None => Some(HeaderPath {
             path: path.to_owned(),
             loop_depth: 0,
+            native_snapshot,
         }),
     }
 }
@@ -304,7 +310,14 @@ fn button_text_binding(
     ctx: &RenderContext<'_>,
     style: &mut Option<ViewStyle>,
 ) -> Option<String> {
+    if !crate::scoped_expression::is_binding_path(expr) {
+        style.get_or_insert_default().native_text_snapshot = Some(true);
+        return Some(expr.trim().to_owned());
+    }
     let binding = forwarded_header_path(ctx, expr)?;
+    if binding.native_snapshot {
+        style.get_or_insert_default().native_text_snapshot = Some(true);
+    }
     if binding.loop_depth < ctx.loop_depth {
         style.get_or_insert_default().text_scope_depth = Some(binding.loop_depth);
     }
@@ -317,11 +330,7 @@ fn render_text_node(
     mut style: Option<ViewStyle>,
 ) -> Result<ViewNode, CrepusError> {
     let bind = match parts {
-        [TextPart::Expr(expr)]
-            if ctx.button_content && crate::scoped_expression::is_binding_path(expr) =>
-        {
-            button_text_binding(expr, ctx, &mut style)
-        }
+        [TextPart::Expr(expr)] if ctx.button_content => button_text_binding(expr, ctx, &mut style),
         _ => text_bind(parts),
     };
     Ok(ViewNode::Text {
@@ -419,6 +428,26 @@ fn render_element(el: &Element, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
                 "View IR does not support `{}` handlers on `<{}>`",
                 handler.event, el.tag
             )));
+        }
+        for (_, expr) in crate::scoped_expression::handler_paths(&handler.handler) {
+            let binding = match forwarded_header_path(ctx, expr) {
+                Some(origin) if !origin.native_snapshot => {
+                    if origin.path == expr && origin.loop_depth == ctx.loop_depth {
+                        continue;
+                    }
+                    HandlerBinding::Path {
+                        path: origin.path,
+                        depth: origin.loop_depth,
+                    }
+                }
+                _ => HandlerBinding::Literal {
+                    value: value_to_str(&eval_expr(expr, ctx)?),
+                },
+            };
+            node.style_mut()
+                .get_or_insert_default()
+                .handler_bindings
+                .insert(expr.to_owned(), binding);
         }
     }
     match &node {
@@ -691,7 +720,7 @@ fn section_header(
         let Some(bind) = binding_raw(el, "header")? else {
             return Ok((None, None));
         };
-        if let Some(path) = forwarded_header_path(ctx, &bind) {
+        if let Some(path) = forwarded_header_path(ctx, &bind).filter(|path| !path.native_snapshot) {
             return Ok((None, Some(path)));
         }
     }
@@ -1722,6 +1751,7 @@ fn render_for(block: &ForBlock, ctx: &RenderContext<'_>) -> Result<ViewNode, Cre
         Some(HeaderPath {
             path: item_name.to_owned(),
             loop_depth,
+            native_snapshot: false,
         }),
     );
     Ok(ViewNode::ForEach {

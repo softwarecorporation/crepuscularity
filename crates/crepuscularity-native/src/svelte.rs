@@ -275,6 +275,7 @@ pub(crate) fn emit_node(node: &ViewNode, indent: usize, locals: &[LocalBinding])
             bind,
             style,
         } => {
+            let locals = crate::js_expr::text_locals(style.as_ref(), locals);
             let tag = crate::ir::html_tag(style.as_ref(), "span");
             format!(
                 "{pad}<{tag}{}>{}</{tag}>",

@@ -149,6 +149,7 @@ fn node_expr(node: &ViewNode, locals: &[LocalBinding]) -> Result<String, String>
             bind,
             style,
         } => {
+            let locals = crate::js_expr::text_locals(style.as_ref(), locals);
             let text = bind
                 .as_ref()
                 .map(|bind| format!("() => {}", text_expr(bind, locals, "scope().")))

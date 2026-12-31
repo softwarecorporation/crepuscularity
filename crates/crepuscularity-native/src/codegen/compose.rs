@@ -156,16 +156,7 @@ fn compose_gesture_modifier(
     base_modifier: Option<String>,
     scopes: &[ScopeBinding],
 ) -> Option<String> {
-    let on_long_press = match node {
-        ViewNode::Stack { on_long_press, .. }
-        | ViewNode::Scroll { on_long_press, .. }
-        | ViewNode::Button { on_long_press, .. }
-        | ViewNode::Toggle { on_long_press, .. }
-        | ViewNode::Image { on_long_press, .. }
-        | ViewNode::ListItem { on_long_press, .. } => on_long_press.as_deref(),
-        _ => None,
-    };
-    let Some(action) = on_long_press else {
+    let Some(action) = KOTLIN.long_press(node, scopes) else {
         return base_modifier;
     };
     let control = if matches!(node, ViewNode::Button { .. } | ViewNode::Toggle { .. }) {
@@ -174,9 +165,8 @@ fn compose_gesture_modifier(
         ""
     };
     Some(format!(
-        "{}.crepusLongPress({}{control})",
-        base_modifier.as_deref().unwrap_or("Modifier"),
-        KOTLIN.handler_text(action, scopes)
+        "{}.crepusLongPress({action}{control})",
+        base_modifier.as_deref().unwrap_or("Modifier")
     ))
 }
 
@@ -326,7 +316,7 @@ fn compose_child(
             style,
             ..
         } => {
-            let action = compose_action(on_click.as_deref(), scopes);
+            let action = KOTLIN.action(on_click.as_deref(), style.as_ref(), scopes);
             // A button the template gives no background is a text button, as it is on iOS.
             let text_button = style
                 .as_ref()
@@ -383,8 +373,16 @@ fn compose_child(
                 .unwrap_or_else(|| bool_literal(*checked).to_string());
             let on_change = bind
                 .as_deref()
-                .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref(), scopes));
+                .map(|bind| {
+                    compose_change(
+                        on_change.as_deref(),
+                        bind,
+                        "JsonPrimitive(it)",
+                        style.as_ref(),
+                        scopes,
+                    )
+                })
+                .unwrap_or_else(|| KOTLIN.action(on_change.as_deref(), style.as_ref(), scopes));
             format!(
                 "{pad}Row{modifier} {{\n{}Text(\"{}\")\n{}Switch(checked = {checked_value}, onCheckedChange = {{ {on_change} }})\n{pad}}}",
                 indent_str(indent + 1),
@@ -436,8 +434,16 @@ fn compose_child(
                 .unwrap_or_else(|| format!("{value:?}f"));
             let on_value_change = bind
                 .as_deref()
-                .map(|bind| compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes))
-                .unwrap_or_else(|| compose_action(on_change.as_deref(), scopes));
+                .map(|bind| {
+                    compose_change(
+                        on_change.as_deref(),
+                        bind,
+                        "JsonPrimitive(it)",
+                        style.as_ref(),
+                        scopes,
+                    )
+                })
+                .unwrap_or_else(|| KOTLIN.action(on_change.as_deref(), style.as_ref(), scopes));
             format!(
                 "{pad}Column{modifier} {{\n{label}{}Slider(value = {slider_value}, onValueChange = {{ {on_value_change} }}, valueRange = {min:?}f..{max:?}f{steps})\n{pad}}}",
                 indent_str(indent + 1)
@@ -548,7 +554,7 @@ fn compose_child(
             ..
         } => {
             let modifier = compose_button_args(style.as_ref(), base_modifier, false);
-            let action = compose_action(on_pick.as_deref(), scopes);
+            let action = KOTLIN.action(on_pick.as_deref(), style.as_ref(), scopes);
             format!(
                 "{pad}Button(onClick = {{ {action} }}{modifier}) {{\n{}Text(\"{}\")\n{pad}}}",
                 indent_str(indent + 1),
@@ -705,13 +711,18 @@ fn compose_child(
             ..
         } => {
             // Native setters expose edits; both actions follow one binding update.
-            let mut on_value_change =
-                compose_change(on_change.as_deref(), bind, "JsonPrimitive(it)", scopes);
+            let mut on_value_change = compose_change(
+                on_change.as_deref(),
+                bind,
+                "JsonPrimitive(it)",
+                style.as_ref(),
+                scopes,
+            );
             if let Some(action) = on_input.as_deref() {
                 if !on_value_change.is_empty() {
                     on_value_change.push_str("; ");
                 }
-                on_value_change.push_str(&compose_action(Some(action), scopes));
+                on_value_change.push_str(&KOTLIN.action(Some(action), style.as_ref(), scopes));
             }
             let modifier = compose_modifier_param(base_modifier.clone(), style.as_ref());
             let secure_arg = if *secure {
@@ -742,7 +753,9 @@ fn compose_child(
                         on_change.as_deref(),
                         bind,
                         &format!("JsonPrimitive(\"{}\")", KOTLIN.escape(&option.value)),
-                     scopes);
+                        style.as_ref(),
+                        scopes,
+                    );
                     format!(
                         "{}FilterChip(selected = {current} == \"{}\", onClick = {{ {click} }}, label = {{ Text(\"{}\") }})",
                         indent_str(indent + 1),
@@ -770,7 +783,9 @@ fn compose_child(
                         on_change.as_deref(),
                         bind,
                         &format!("JsonPrimitive(\"{}\")", KOTLIN.escape(&tab.value)),
-                     scopes);
+                        style.as_ref(),
+                        scopes,
+                    );
                     format!(
                         "{}NavigationBarItem(selected = {current} == \"{}\", onClick = {{ {click} }}, icon = {{}}, label = {{ Text(\"{}\") }})",
                         indent_str(indent + 3),
@@ -830,29 +845,19 @@ fn compose_for_each(
     )
 }
 
-fn compose_action(on_click: Option<&str>, scopes: &[ScopeBinding]) -> String {
-    on_click
-        .map(|action| {
-            format!(
-                "CrepusActions.perform({})",
-                KOTLIN.handler_text(action, scopes)
-            )
-        })
-        .unwrap_or_default()
-}
-
 fn compose_change(
     on_change: Option<&str>,
     bind: &str,
     value: &str,
+    style: Option<&ViewStyle>,
     scopes: &[ScopeBinding],
 ) -> String {
     let bind = bind.trim();
     if bind.is_empty() {
-        return compose_action(on_change, scopes);
+        return KOTLIN.action(on_change, style, scopes);
     }
     let action = on_change
-        .map(|action| format!("\"{}\"", KOTLIN.escape(action)))
+        .map(|action| KOTLIN.handler_text(action, style, scopes))
         .unwrap_or_else(|| KOTLIN.null.to_string());
     format!(
         "CrepusActions.performChange({}, {}, {})",

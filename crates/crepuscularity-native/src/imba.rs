@@ -266,6 +266,7 @@ impl Emitter {
                 bind,
                 style,
             } => {
+                let locals = crate::js_expr::text_locals(style.as_ref(), locals);
                 let body = match bind {
                     Some(bind) => self.expression(text_expr(bind, locals, "scope."), locals),
                     None => literal(content),

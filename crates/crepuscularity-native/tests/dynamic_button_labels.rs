@@ -56,6 +56,80 @@ fn all_framework_emitters_resolve_label_parts_in_loop_scope() {
 }
 
 #[test]
+fn web_button_text_keeps_document_outer_and_inner_rows_distinct() {
+    let files = std::collections::HashMap::from([
+        (
+            "main.crepus".into(),
+            concat!(
+                "$: let account = row\n",
+                "for row in rows\n",
+                "  include card.crepus owner={account} outer={row}",
+            )
+            .into(),
+        ),
+        (
+            "card.crepus".into(),
+            concat!(
+                "for row in others\n",
+                "  button\n",
+                "    {owner.caption}\n",
+                "    span \"{outer.title}\"\n",
+                "    {row.tag}",
+            )
+            .into(),
+        ),
+    ]);
+    let mut ctx = TemplateContext::new();
+    ctx.set("row", "Document");
+    let ir = crepuscularity_native::render_from_files(&files, "main.crepus", &ctx).unwrap();
+    let imba = emit_imba_component(&ir).unwrap();
+
+    // Check declarations as well as reads: the inner loop must not redeclare the outer alias.
+    let indexed: &[&str] = &["_crepusItem0, _crepusIndex0", "_crepusItem1, _crepusIndex1"];
+    let dom: &[&str] = &[
+        "children: (_crepusItem0: any)",
+        "children: (_crepusItem1: any)",
+    ];
+    let imba_calls: &[&str] = &[
+        "for _crepusItem0 in",
+        "for _crepusItem1 in",
+        "bindings.e2(scope)",
+        "bindings.e3(scope,_crepusItem0)",
+        "bindings.e4(scope,_crepusItem0,_crepusItem1)",
+    ];
+    for (output, declarations, scope) in [
+        (emit_vue_component(&ir), indexed, "scope"),
+        (emit_svelte_component(&ir), indexed, "scope"),
+        (emit_solid_component(&ir, "Labels"), indexed, "scope()"),
+        (emit_moonshine_component(&ir, "Labels"), indexed, "scope"),
+        (
+            emit_moonshine_dom_component(&ir, "Labels").unwrap(),
+            dom,
+            "scope()",
+        ),
+        (
+            emit_moonshine_ssr_component(&ir, "Labels").unwrap(),
+            dom,
+            "scope()",
+        ),
+        (imba.source + &imba.bindings, imba_calls, "scope"),
+    ] {
+        let document = format!("__crepusText({scope}.row?.caption)");
+        let mut rest = output.as_str();
+        for expected in declarations.iter().copied().chain([
+            document.as_str(),
+            "__crepusText(_crepusItem0?.title)",
+            "__crepusText(_crepusItem1?.tag)",
+        ]) {
+            let Some((_, tail)) = rest.split_once(expected) else {
+                panic!("missing or out of order: {expected}\n{output}");
+            };
+            rest = tail;
+        }
+    }
+}
+
+#[test]
 fn web_buttons_keep_conditional_content_and_text_only_labels() {
     let ir = render_template_to_ir(
         "button @click=pick\n  if {visible}\n    span \"Pick now\"\nbutton \"Cancel\"",

@@ -17,6 +17,15 @@ pub enum LabelPart {
     Expr(String),
 }
 
+/// The source of a handler placeholder whose value cannot be read in place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HandlerBinding {
+    Path { path: String, depth: usize },
+    Literal { value: String },
+}
+
 /// Root document from parsing + lowering (see `crepuscularity_native::render_template_to_ir`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
@@ -46,6 +55,14 @@ pub struct ViewStyle {
     /// Zero means the document; an absent limit uses all enclosing loops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_scope_depth: Option<usize>,
+
+    /// Use the rendered text on native shells that cannot evaluate the web expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_text_snapshot: Option<bool>,
+
+    /// Handler placeholders keyed by the original path, before include or slot forwarding.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub handler_bindings: std::collections::BTreeMap<String, HandlerBinding>,
 
     /// Source HTML text tag, retained for semantic web output; native hosts ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -189,6 +189,68 @@ fn forwarded_headers_and_button_text_keep_their_row_when_an_include_shadows_it()
 }
 
 #[test]
+fn actions_keep_each_placeholder_in_its_author_scope() {
+    let files = std::collections::HashMap::from([
+        (
+            "main.crepus".into(),
+            concat!(
+                "$: let account = row\n",
+                "for row in rows\n",
+                "  include card.crepus outer={row} owner={account}\n",
+                "    button @click=\"slot:{row.slotId}\" @longpress=\"hold:{row.holdId}\" \"Slot\"\n",
+                "    toggle @change=\"change:{row.toggleId}\" \"Ready\"",
+            )
+            .into(),
+        ),
+        (
+            "card.crepus".into(),
+            concat!(
+                "$: let tag = 'pinned'\n",
+                "for row in others\n",
+                "  button @click=\"choose:{outer.id}:{row.id}:{owner.id}:{tag}\" \"Choose\"\n",
+                "  div @longpress=\"inspect:{outer.inspectId}\"\n",
+                "    slot",
+            )
+            .into(),
+        ),
+    ]);
+    let ir =
+        crepuscularity_native::render_from_files(&files, "main.crepus", &TemplateContext::new())
+            .unwrap();
+    let ir = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    for (target, store, sep) in [
+        (NativeCodegenTarget::SwiftUi, "CrepusActions.model", ": "),
+        (NativeCodegenTarget::Compose, "CrepusStateStore", " = "),
+    ] {
+        let source = generate_native_source(&ir, target, "Screen");
+        let read = |field: &str, suffix: &str| {
+            format!("{store}.text(\"row.{field}\", scopeName{sep}\"row\", scope{sep}`__crepusItem_726f77{suffix}`)")
+        };
+        let choose = format!(
+            "\"choose:\" + {} + \":\" + {} + \":\" + {store}.text(\"row.id\") + \":\" + \"pinned\"",
+            read("id", ""),
+            read("id", "__depth1")
+        );
+        assert!(
+            source.contains(&choose),
+            "{target:?} lacks {choose}:\n{source}"
+        );
+        for (action, field) in [
+            ("slot", "slotId"),
+            ("hold", "holdId"),
+            ("inspect", "inspectId"),
+            ("change", "toggleId"),
+        ] {
+            let expected = format!("\"{action}:\" + {}", read(field, ""));
+            assert!(
+                source.contains(&expected),
+                "{target:?} lacks {expected}:\n{source}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_button_of_plain_text_is_a_text_button() {
     on_both(
         "div\n  button @click=\"go\"\n    \"Go\"",
@@ -248,6 +310,48 @@ fn a_button_shows_its_content_and_a_tap_names_the_item() {
             "Text(\"Tag\")",
         ],
     );
+}
+
+#[test]
+fn web_buttons_keep_computed_text_live_through_aliases() {
+    let mut ctx = TemplateContext::new();
+    ctx.set("name", "Ada");
+    let ir = render_template_to_ir(
+        "$: let count = name.trim.length\nbutton\n  span \"{name.upper}\"\n  {count}",
+        &ctx,
+    )
+    .unwrap();
+    let ir = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    for (source, scope) in [
+        (crepuscularity_native::emit_svelte_component(&ir), "scope"),
+        (
+            crepuscularity_native::emit_solid_component(&ir, "Screen"),
+            "scope()",
+        ),
+    ] {
+        for expected in [
+            format!(r#"__crepusText(__crepusProperty({scope}.name, "upper"))"#),
+            format!(
+                r#"__crepusText(__crepusProperty(__crepusProperty({scope}.name, "trim"), "length"))"#
+            ),
+        ] {
+            assert!(source.contains(&expected), "missing {expected}:\n{source}");
+        }
+    }
+}
+
+#[test]
+fn compound_button_text_uses_the_native_snapshot_and_live_web_expression() {
+    let mut ctx = TemplateContext::new();
+    ctx.set("name", "Ada");
+    let ir = render_template_to_ir("button\n  span \"{name + '!'}\"", &ctx).unwrap();
+    let ir = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
+    for target in [NativeCodegenTarget::SwiftUi, NativeCodegenTarget::Compose] {
+        let source = generate_native_source(&ir, target, "Screen");
+        assert!(source.contains("Text(\"Ada!\""), "{target:?}:\n{source}");
+    }
+    let web = crepuscularity_native::emit_svelte_component(&ir);
+    assert!(web.contains("__crepusText(scope.name + '!')"), "{web}");
 }
 
 #[test]

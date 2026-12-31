@@ -44,6 +44,23 @@ pub(crate) fn is_binding_path(bind: &str) -> bool {
         })
 }
 
+/// Ranges include the braces. The shell parses JSON actions itself, so even
+/// a string containing `{path}` inside a payload is data, not a placeholder.
+pub(crate) fn handler_paths(handler: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    let json = handler.trim_start().starts_with(['{', '['])
+        && serde_json::from_str::<serde::de::IgnoredAny>(handler).is_ok();
+    let mut offset = if json { handler.len() } else { 0 };
+    std::iter::from_fn(move || loop {
+        let start = offset + handler[offset..].find('{')?;
+        let end = start + handler[start..].find('}')?;
+        offset = end + 1;
+        let expr = handler[start + 1..end].trim();
+        if is_binding_path(expr) {
+            return Some((start..offset, expr));
+        }
+    })
+}
+
 pub(crate) fn validate_collection_expr(
     expression: &str,
 ) -> Result<(), crepuscularity_core::CrepusError> {

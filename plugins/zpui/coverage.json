@@ -5,7 +5,7 @@
   "irVersion": 7,
   "completion": {
     "nodes": 25,
-    "styles": 86,
+    "styles": 88,
     "events": [
       "click",
       "change",
@@ -385,6 +385,14 @@
     "textScopeDepth": {
       "status": "unsupported",
       "evidence": "The decoder rejects forwarded text scopes until it supports structured button content."
+    },
+    "nativeTextSnapshot": {
+      "status": "unsupported",
+      "evidence": "The decoder rejects native snapshot hints for structured button text."
+    },
+    "handlerBindings": {
+      "status": "unsupported",
+      "evidence": "The decoder rejects lexical placeholder bindings for native handlers."
     }
   },
   "events": {
@@ -415,7 +423,7 @@
     "Browser platform matrix and native OS/GPU acceptance beyond macOS",
     "Immutable final review and CI",
     "Apply audited CLI version/lock proposal in coordinated source and pass full CLI validation before publication",
-    "New ViewStyle metadata: ten unsupported fields; htmlDisplayContents is validated and intentionally ignored for native layout.",
-    "Section headers, button content, forwarded text scopes, dark colours and inset list styles are in the IR snapshot; the decoder rejects them until supported."
+    "New ViewStyle metadata: 16 unsupported fields; htmlDisplayContents is validated and intentionally ignored for native layout.",
+    "Section headers, button content, forwarded text scopes, native snapshots, handler bindings, dark colours and inset list styles are in the IR snapshot; the decoder rejects them until supported."
   ]
 }
