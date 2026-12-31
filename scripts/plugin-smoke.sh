@@ -22,7 +22,8 @@ python3 -m unittest discover plugins/python
 go test ./plugins/go/...
 bun --cwd plugins test
 if command -v v >/dev/null 2>&1; then
-  v -gc none test plugins/v
+  # A fresh V install compiles vtest in a child process before running the plugin tests.
+  VFLAGS="${VFLAGS:+$VFLAGS }-gc none" v test plugins/v
 else
   echo "skipping V plugin (not installed)"
 fi
