@@ -69,7 +69,7 @@ test = "kotlinc plugins/kotlin/CrepuscularityPlugin.kt -d /tmp/crepus-kotlin"
 [[package]]
 language = "v"
 path = "plugins/v"
-test = "v -gc none test plugins/v"
+test = "VFLAGS='-gc none' v test plugins/v"
 
 [[package]]
 language = "c"

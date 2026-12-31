@@ -50,7 +50,7 @@ Smoke commands for installed local toolchains:
 python3 -m unittest discover plugins/python
 go test ./plugins/go/...
 bun --cwd plugins test
-v -gc none test plugins/v
+VFLAGS='-gc none' v test plugins/v
 zig build test --build-file plugins/build.zig
 cargo test --manifest-path plugins/rust/Cargo.toml
 cargo test -p crepuscularity-abi
