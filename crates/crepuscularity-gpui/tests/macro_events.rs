@@ -149,11 +149,16 @@ fn raster_children_follow_hover_and_native_resizing(cx: &mut gpui::TestAppContex
             )
             .unwrap();
             gpui::div()
+                .flex()
+                .flex_col()
+                .items_start()
                 .image_cache(self.0.clone())
                 .child(render_nodes(&runtime, &TemplateContext::new()))
                 .child(view!(
                     r#"img src="native.pgm" w-[80px] h-[40px] bind:native={|el| el.w(px(160.)).h(px(80.))}"#
                 ))
+                .child(view!(r#"img src="width.pgm" w-[80px]"#))
+                .child(view!(r#"img src="height.pgm" h-[60px]"#))
         }
     }
 
@@ -175,6 +180,14 @@ fn raster_children_follow_hover_and_native_resizing(cx: &mut gpui::TestAppContex
         assert_eq!(
             cx.debug_bounds("crepus-raster:native.pgm").unwrap().size,
             size(px(160.), px(80.))
+        );
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:width.pgm").unwrap().size,
+            size(px(80.), px(40.))
+        );
+        assert_eq!(
+            cx.debug_bounds("crepus-raster:height.pgm").unwrap().size,
+            size(px(120.), px(60.))
         );
     }
 }
